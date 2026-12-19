@@ -678,10 +678,16 @@ fn set_autostart(enable: bool) -> Result<bool, String> {
         let desktop_file = autostart_dir.join("com.puretidings.desktop.desktop");
         if enable {
             let exe_path = std::env::current_exe().map_err(|e| e.to_string())?;
+            let exe_str = exe_path.to_string_lossy();
+            let exec_cmd = if exe_str.contains(' ') {
+                format!("\"{}\"", exe_str)
+            } else {
+                exe_str.to_string()
+            };
             let _ = std::fs::create_dir_all(&autostart_dir);
             let content = format!(
-                "[Desktop Entry]\nType=Application\nName=PureTidings\nExec=\"{}\"\nTerminal=false\nCategories=Office;News;\n",
-                exe_path.to_string_lossy()
+                "[Desktop Entry]\nType=Application\nName=PureTidings\nExec={}\nTerminal=false\nCategories=Office;News;\n",
+                exec_cmd
             );
             std::fs::write(&desktop_file, content).map_err(|e| e.to_string())?;
         } else if desktop_file.exists() {

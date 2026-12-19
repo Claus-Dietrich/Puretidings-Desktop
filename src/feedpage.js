@@ -265,10 +265,7 @@ function setupSummaryEventListeners() {
   fullViewSummaryBtn.addEventListener('click', () => {
     summarySubMode = (summarySubMode === 'list') ? 'report' : 'list';
     fullViewSummaryBtn.textContent = (summarySubMode === 'list') ? 'Full Report View' : 'Back to List';
-    
-    document.querySelectorAll('.report-inline-description').forEach(el => {
-        el.style.display = (summarySubMode === 'report') ? 'block' : 'none';
-    });
+    renderSummaryView();
   });
 }
 
@@ -578,11 +575,18 @@ function renderTreeView(postsByFeed) {
         const postUl = document.createElement('ul');
         if (!isExpanded) postUl.classList.add('hidden');
 
-        if (posts.length > 0) {
-          posts.filter(p => !p.isHidden).forEach(post => {
-            const postLi = createPostListItem(post);
-            postUl.appendChild(postLi);
-          });
+        const visiblePosts = posts.length > 0 ? posts.filter(p => !p.isHidden) : [];
+        if (visiblePosts.length > 0) {
+          if (isExpanded) {
+            const frag = document.createDocumentFragment();
+            visiblePosts.forEach(post => {
+              frag.appendChild(createPostListItem(post));
+            });
+            postUl.appendChild(frag);
+          } else {
+            // Defer DOM & image creation until feed is expanded (eliminates startup DOM & image-load storms)
+            postUl._lazyPosts = visiblePosts;
+          }
         } else if (isExpanded) {
           const emptyLi = document.createElement('li');
           emptyLi.style.padding = '8px 15px';
@@ -1016,49 +1020,54 @@ function createPostListItem(post) {
     addMarkAsUnreadListener(postElement, post);
     addSummaryBtnListener(postElement, post);
 
-    // Always create report snippet container (even if description is empty, so full article can load)
-    const descSnippetReport = document.createElement('div');
-    descSnippetReport.className = 'report-inline-description';
-    // Apply reader-style formatting for inline full report view
-    descSnippetReport.style.marginTop = '15px';
-    descSnippetReport.style.fontSize = '1.1em';
-    descSnippetReport.style.lineHeight = '1.6';
-    descSnippetReport.style.display = summarySubMode === 'report' ? 'block' : 'none';
-    
-    descSnippetReport.dataset.link = post.link;
-    descSnippetReport.dataset.feedId = post.feedId;
-    descSnippetReport.dataset.isGmail = !!post.isGmail;
+    // Only build inline full-report HTML container when actively viewing Summary in Full Report mode
+    // (avoids parsing full article/email HTML and firing hundreds of hidden image loads in list/tree views)
+    if (currentViewMode === 'summary' && summarySubMode === 'report') {
+        const descSnippetReport = document.createElement('div');
+        descSnippetReport.className = 'report-inline-description';
+        descSnippetReport.style.marginTop = '15px';
+        descSnippetReport.style.fontSize = '1.1em';
+        descSnippetReport.style.lineHeight = '1.6';
+        descSnippetReport.style.display = 'block';
 
-    // Use cached full content if available to avoid refetching
-    if (post.fullContentHtml) {
-        descSnippetReport.innerHTML = `<hr style="border:0;border-top:1px solid var(--border-color);margin-bottom:15px;">${sanitizeHtmlForInlining(post.fullContentHtml)}`;
-        descSnippetReport.dataset.loaded = 'true';
-    } else {
-        let descHtml = "";
-        if (post.description) {
-            if (post.link && (post.link.includes('youtube.com/watch') || post.link.includes('youtube.com/shorts/'))) {
-                descHtml = formatDescription(decodeHTML(post.description));
-            } else {
-                descHtml = post.description;
+        descSnippetReport.dataset.link = post.link;
+        descSnippetReport.dataset.feedId = post.feedId;
+        descSnippetReport.dataset.isGmail = !!post.isGmail;
+
+        if (post.fullContentHtml) {
+            descSnippetReport.innerHTML = `<hr style="border:0;border-top:1px solid var(--border-color);margin-bottom:15px;">${sanitizeHtmlForInlining(post.fullContentHtml)}`;
+            descSnippetReport.dataset.loaded = 'true';
+        } else {
+            let descHtml = "";
+            if (post.description) {
+                if (post.link && (post.link.includes('youtube.com/watch') || post.link.includes('youtube.com/shorts/'))) {
+                    descHtml = formatDescription(decodeHTML(post.description));
+                } else {
+                    descHtml = post.description;
+                }
+            }
+            descSnippetReport.innerHTML = `<hr style="border:0;border-top:1px solid var(--border-color);margin-bottom:15px;">${sanitizeHtmlForInlining(descHtml)}`;
+
+            if (reportObserver) {
+                reportObserver.observe(descSnippetReport);
             }
         }
-        descSnippetReport.innerHTML = `<hr style="border:0;border-top:1px solid var(--border-color);margin-bottom:15px;">${sanitizeHtmlForInlining(descHtml)}`;
-        
-        if (reportObserver) {
-            reportObserver.observe(descSnippetReport);
-        }
-    }
-    
-    // Ensure images in the description are responsive
-    descSnippetReport.querySelectorAll('img, figure').forEach(img => {
-        img.style.maxWidth = '100%';
-        img.style.height = 'auto';
-        img.style.borderRadius = '4px';
-    });
 
-    const mainContent = postElement.querySelector('.main-content');
-    if (mainContent) {
-        mainContent.appendChild(descSnippetReport);
+        descSnippetReport.querySelectorAll('img, figure').forEach(img => {
+            if (img.tagName === 'IMG') {
+                img.loading = 'lazy';
+                img.decoding = 'async';
+                img.referrerPolicy = 'no-referrer';
+            }
+            img.style.maxWidth = '100%';
+            img.style.height = 'auto';
+            img.style.borderRadius = '4px';
+        });
+
+        const mainContent = postElement.querySelector('.main-content');
+        if (mainContent) {
+            mainContent.appendChild(descSnippetReport);
+        }
     }
 
     if(currentViewMode === 'all' || currentViewMode === 'unread') {
@@ -1116,6 +1125,17 @@ function addSummaryBtnListener(element, post) {
 
 
 // --- EVENT HANDLER HELPERS ---
+
+function hydrateLazyPostList(postUl) {
+  if (!postUl || !Array.isArray(postUl._lazyPosts)) return;
+  const lazyPosts = postUl._lazyPosts;
+  postUl._lazyPosts = null;
+  if (lazyPosts.length > 0) {
+    const frag = document.createDocumentFragment();
+    lazyPosts.forEach(post => frag.appendChild(createPostListItem(post)));
+    postUl.appendChild(frag);
+  }
+}
 
 function handleTreeToggle(event) {
   const refreshBtn = event.target.closest('.feed-single-refresh-btn');
@@ -1223,12 +1243,10 @@ function handleTreeToggle(event) {
         if (isNowHidden) expandedFeeds.delete(nodeId);
         else {
             expandedFeeds.add(nodeId);
+            hydrateLazyPostList(childUl);
             // If any feed currently has no posts loaded, trigger single feed refresh
             if ((!allPostsData[nodeId] || allPostsData[nodeId].length === 0) && window.refreshSingleFeedNative) {
                 window.refreshSingleFeedNative(nodeId);
-            } else if (!nodeId.startsWith('email_')) {
-                // Trigger background refetch of missing OG images when feed is expanded (RSS only)
-                chrome.runtime.sendMessage({ action: "refetchOgImages", feedId: nodeId }).catch(() => {});
             }
         }
         try { localStorage.setItem('puretidings_expanded_feeds', JSON.stringify(Array.from(expandedFeeds))); } catch (_) {}
@@ -1496,8 +1514,11 @@ function handlePageSearch() {
     const treeContainer = container.querySelector('.tree-container');
     if (!treeContainer) return;
 
-    // Expand all tree nodes and hide all list items to prepare for filtering
-    treeContainer.querySelectorAll('ul').forEach(ul => ul.classList.remove('hidden'));
+    // Hydrate any lazy collapsed feeds before DOM search so all articles are searchable
+    treeContainer.querySelectorAll('ul').forEach(ul => {
+      hydrateLazyPostList(ul);
+      ul.classList.remove('hidden');
+    });
     treeContainer.querySelectorAll('.tree-toggle').forEach(toggle => toggle.textContent = '[-]');
     treeContainer.querySelectorAll('li').forEach(li => li.classList.add('hidden'));
 

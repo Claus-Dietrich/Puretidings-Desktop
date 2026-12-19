@@ -108,22 +108,39 @@ mod desktop_impl {
                 let _ = std::fs::create_dir_all(&apps_dir);
                 let desktop_file = apps_dir.join("puretidings.desktop");
 
-                // Write FreeDesktop .desktop entry
-                let desktop_entry = format!(
-                    "[Desktop Entry]\n\
-                    Type=Application\n\
-                    Name=PureTidings\n\
-                    Comment=PureTidings Desktop RSS Reader & Knowledge Base\n\
-                    Exec=\"{}\" %u\n\
-                    Icon=puretidings\n\
-                    Terminal=false\n\
-                    Categories=Network;News;\n\
-                    MimeType=x-scheme-handler/puretidings;\n\
-                    StartupWMClass=puretidings\n",
-                    exe_path.to_string_lossy()
-                );
-
-                let _ = std::fs::write(&desktop_file, desktop_entry);
+                // When installed via system .deb (/usr/share/applications/PureTidings.desktop), avoid writing a shadowed
+                // local puretidings.desktop entry that breaks ChromeOS garcon launcher after reboot.
+                let sys_desktop = std::path::Path::new("/usr/share/applications/PureTidings.desktop");
+                let exe_str = exe_path.to_string_lossy();
+                let is_system_deb = sys_desktop.exists() && exe_str.starts_with("/usr/bin/");
+                let target_desktop_id = if is_system_deb {
+                    if desktop_file.exists() {
+                        let _ = std::fs::remove_file(&desktop_file);
+                    }
+                    "PureTidings.desktop"
+                } else {
+                    // Only quote Exec path when it contains whitespace (ChromeOS garcon rejects quoted paths without spaces)
+                    let exec_cmd = if exe_str.contains(' ') {
+                        format!("\"{}\"", exe_str)
+                    } else {
+                        exe_str.to_string()
+                    };
+                    let desktop_entry = format!(
+                        "[Desktop Entry]\n\
+                        Type=Application\n\
+                        Name=PureTidings\n\
+                        Comment=PureTidings Desktop RSS Reader & Knowledge Base\n\
+                        Exec={} %u\n\
+                        Icon=puretidings\n\
+                        Terminal=false\n\
+                        Categories=Network;News;\n\
+                        MimeType=x-scheme-handler/puretidings;\n\
+                        StartupWMClass=puretidings\n",
+                        exec_cmd
+                    );
+                    let _ = std::fs::write(&desktop_file, desktop_entry);
+                    "puretidings.desktop"
+                };
 
                 // Update ~/.config/mimeapps.list
                 let config_dir = std::path::PathBuf::from(&home).join(".config");
@@ -131,7 +148,7 @@ mod desktop_impl {
                 let mimeapps_path = config_dir.join("mimeapps.list");
 
                 let mut content = std::fs::read_to_string(&mimeapps_path).unwrap_or_default();
-                let scheme_entry = "x-scheme-handler/puretidings=puretidings.desktop;";
+                let scheme_entry = format!("x-scheme-handler/puretidings={};", target_desktop_id);
 
                 let mut modified = false;
                 for section in &["[Default Applications]", "[Added Associations]"] {
@@ -156,7 +173,7 @@ mod desktop_impl {
 
                 // Register with system tools
                 let _ = std::process::Command::new("xdg-mime")
-                    .args(["default", "puretidings.desktop", "x-scheme-handler/puretidings"])
+                    .args(["default", target_desktop_id, "x-scheme-handler/puretidings"])
                     .output();
 
                 let _ = std::process::Command::new("update-desktop-database")

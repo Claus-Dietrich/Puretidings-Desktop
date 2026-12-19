@@ -51,35 +51,24 @@ function createPostElement(post, isRead, isFavorited, isKeywordMatch) {
   }
 
   // Thumbnail (if available)
-  if (post.featuredImage && post.featuredImage.length > 0) {
-    console.log(`[Extension Rendering] Creating thumbnail for "${post.title}": ${post.featuredImage}`);
+  if (post.featuredImage && post.featuredImage.length > 0 && /^https?:\/\//i.test(post.featuredImage)) {
     const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.referrerPolicy = 'no-referrer';
     img.src = post.featuredImage;
     img.className = 'post-thumbnail';
-    img.onerror = function() {
-      console.warn(`[Extension Rendering] Image failed to load: ${this.src}`);
-      if (!this.dataset.retried && this.src && !this.src.startsWith('data:')) {
-        this.dataset.retried = 'true';
-        try {
-          const url = new URL(this.src);
-          url.searchParams.set('cb', Date.now());
-          this.src = url.toString();
-        } catch (e) {
-          this.style.display = 'none';
-        }
-      } else {
-        this.style.display = 'none';
-      }
-    };
+    img.addEventListener('error', function() {
+      this.style.display = 'none';
+    }, { once: true });
     item.appendChild(img);
   } else if (post.isGmail || (post.link && post.link.includes('mail.google.com'))) {
-    console.log(`[Extension Rendering] Creating Gmail icon for "${post.title}"`);
     const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.decoding = 'async';
     img.src = 'gmail.png';
     img.className = 'post-thumbnail';
     item.appendChild(img);
-  } else {
-    console.log(`[Extension Rendering] No thumbnail available for "${post.title}"`);
   }
 
   // NEW: Wrapper for text and actions
