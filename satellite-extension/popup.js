@@ -167,12 +167,30 @@ document.addEventListener('DOMContentLoaded', async () => {
     await checkSyncWarnings();
 
     // Live synchronization with Desktop while popup remains open
+    let lastDesktopSnapshotSig = '';
     async function refreshFromDesktopLive() {
       try {
         const st = await SatelliteBridge.checkStatus(300);
         if (!st.connected) return;
         const fresh = await SatelliteBridge.fetchData();
         if (!fresh) return;
+
+        const postSig = Object.keys(fresh.allPosts || {}).sort().map(k => {
+          const arr = fresh.allPosts[k] || [];
+          return `${k}:${arr.length}:${arr[0]?.link || ''}`;
+        }).join('|');
+        const nextSig = JSON.stringify({
+          t: fresh.feedTree || [],
+          u: fresh.unreadCounts || {},
+          r: (fresh.readLinks || []).length,
+          f: (fresh.favoritedLinks || []).length,
+          s: (fresh.summaryLinks || []).length,
+          p: postSig
+        });
+        if (nextSig === lastDesktopSnapshotSig) {
+          return;
+        }
+        lastDesktopSnapshotSig = nextSig;
 
         const oldTreeStr = JSON.stringify(currentFeedTree);
         const newTreeStr = JSON.stringify(fresh.feedTree || []);
@@ -207,8 +225,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (targetFeedId) {
           const { posts: oldPosts = [] } = await chrome.storage.local.get('posts');
           const syncedPosts = extractFeedPosts(targetFeedId, fresh.allPosts || {}, currentFeedTree);
-          await chrome.storage.local.set({ posts: syncedPosts });
-          if (treeChanged || JSON.stringify(syncedPosts.map(p => p.link || p.id)) !== JSON.stringify(oldPosts.map(p => p.link || p.id))) {
+          const postsChanged = JSON.stringify(syncedPosts.map(p => p.link || p.id)) !== JSON.stringify(oldPosts.map(p => p.link || p.id));
+          if (treeChanged || postsChanged) {
+            await chrome.storage.local.set({ posts: syncedPosts });
             await loadPostsFromStorage();
           }
         }
@@ -1355,13 +1374,15 @@ async function displayScanResults(foundFeeds, errorMsg = null) {
 
       try {
         // 1. Add to PureTidings Desktop Application via bridge
-        await SatelliteBridge.addFeed(url, feedTitle);
+        const addedViaDesktop = await SatelliteBridge.addFeed(url, feedTitle);
 
-        // 2. Also send to extension service worker
-        await chrome.runtime.sendMessage({
-          action: "addFeed",
-          feed: { name: feedTitle, url: url, type: 'feed' } 
-        });
+        // 2. Fallback to extension service worker only if Desktop bridge is offline
+        if (!addedViaDesktop) {
+          await chrome.runtime.sendMessage({
+            action: "addFeed",
+            feed: { name: feedTitle, url: url, type: 'feed' }
+          });
+        }
 
         // 3. Immediately pull latest state from Desktop
         const freshData = await SatelliteBridge.fetchData();

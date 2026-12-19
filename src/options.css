@@ -105,7 +105,7 @@ input[type="number"] {
   border: 1px solid var(--input-border); border-radius: 4px;
   background-color: var(--input-bg); color: var(--input-color);
 }
-input[type="url"], input[type="text"],
+input[type="url"], input[type="text"], input[type="password"], input[type="email"], input[type="date"],
 textarea, select {
   width: 100%; padding: 10px; font-size: 14px;
   border: 1px solid var(--input-border); border-radius: 4px;

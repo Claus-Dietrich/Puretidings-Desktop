@@ -708,6 +708,34 @@ pub struct ImapEmailItem {
     pub is_unread: bool,
 }
 
+fn strip_html_tags(input: &str) -> String {
+    let mut out = String::with_capacity(input.len().min(4096));
+    let mut in_tag = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => {
+                in_tag = true;
+                out.push(' ');
+            }
+            '>' => {
+                in_tag = false;
+            }
+            _ if !in_tag => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn connect_imap_tls(domain: &str, port: u16) -> Result<imap::Client<native_tls::TlsStream<std::net::TcpStream>>, String> {
+    let tls = native_tls::TlsConnector::builder()
+        .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
+        .build()
+        .map_err(|e| format!("TLS Error: {}", e))?;
+    imap::connect((domain, port), domain, &tls)
+        .map_err(|e| format!("IMAP Connection error: {}", e))
+}
+
 #[tauri::command]
 async fn test_imap_connection(
     server: String,
@@ -715,20 +743,20 @@ async fn test_imap_connection(
     username: String,
     password: String,
 ) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || {
-        let domain = server.trim();
-        let tls = native_tls::TlsConnector::builder()
-            .build()
-            .map_err(|e| format!("TLS Error: {}", e))?;
-        let client = imap::connect((domain, port), domain, &tls)
-            .map_err(|e| format!("IMAP Connection error: {}", e))?;
-        let mut session = client
-            .login(&username, &password)
-            .map_err(|e| format!("IMAP Login failed: {}", e.0))?;
-        let _ = session.logout();
-        Ok(format!("Successfully connected to {} as {}", domain, username))
-    })
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        tokio::task::spawn_blocking(move || {
+            let domain = server.trim();
+            let client = connect_imap_tls(domain, port)?;
+            let mut session = client
+                .login(&username, &password)
+                .map_err(|e| format!("IMAP Login failed: {}", e.0))?;
+            let _ = session.logout();
+            Ok(format!("Successfully connected to {} as {}", domain, username))
+        }),
+    )
     .await
+    .map_err(|_| "IMAP connection timed out after 30 seconds".to_string())?
     .map_err(|e| format!("Task execution error: {}", e))?
 }
 
@@ -739,35 +767,35 @@ async fn list_imap_folders(
     username: String,
     password: String,
 ) -> Result<Vec<String>, String> {
-    tokio::task::spawn_blocking(move || {
-        let domain = server.trim();
-        let tls = native_tls::TlsConnector::builder()
-            .build()
-            .map_err(|e| format!("TLS Error: {}", e))?;
-        let client = imap::connect((domain, port), domain, &tls)
-            .map_err(|e| format!("IMAP Connection error: {}", e))?;
-        let mut session = client
-            .login(&username, &password)
-            .map_err(|e| format!("IMAP Login failed: {}", e.0))?;
-        let mut mailboxes = session.list(Some(""), Some("*"));
-        if mailboxes.is_err() {
-            mailboxes = session.list(None, Some("*"));
-        }
-        if mailboxes.is_err() {
-            mailboxes = session.list(Some(""), Some("%"));
-        }
-        let mailboxes = mailboxes.map_err(|e| format!("Failed to list folders: {}", e))?;
-        let mut folder_names = Vec::new();
-        for mb in mailboxes.iter() {
-            folder_names.push(mb.name().to_string());
-        }
-        if !folder_names.iter().any(|f| f.eq_ignore_ascii_case("INBOX")) {
-            folder_names.insert(0, "INBOX".to_string());
-        }
-        let _ = session.logout();
-        Ok(folder_names)
-    })
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        tokio::task::spawn_blocking(move || {
+            let domain = server.trim();
+            let client = connect_imap_tls(domain, port)?;
+            let mut session = client
+                .login(&username, &password)
+                .map_err(|e| format!("IMAP Login failed: {}", e.0))?;
+            let mut mailboxes = session.list(Some(""), Some("*"));
+            if mailboxes.is_err() {
+                mailboxes = session.list(None, Some("*"));
+            }
+            if mailboxes.is_err() {
+                mailboxes = session.list(Some(""), Some("%"));
+            }
+            let mailboxes = mailboxes.map_err(|e| format!("Failed to list folders: {}", e))?;
+            let mut folder_names = Vec::new();
+            for mb in mailboxes.iter() {
+                folder_names.push(mb.name().to_string());
+            }
+            if !folder_names.iter().any(|f| f.eq_ignore_ascii_case("INBOX")) {
+                folder_names.insert(0, "INBOX".to_string());
+            }
+            let _ = session.logout();
+            Ok(folder_names)
+        }),
+    )
     .await
+    .map_err(|_| "IMAP folder listing timed out after 30 seconds".to_string())?
     .map_err(|e| format!("Task execution error: {}", e))?
 }
 
@@ -811,16 +839,14 @@ async fn fetch_imap_emails(
     folder: String,
     limit: u32,
 ) -> Result<Vec<ImapEmailItem>, String> {
-    tokio::task::spawn_blocking(move || {
-        let domain = server.trim();
-        let tls = native_tls::TlsConnector::builder()
-            .build()
-            .map_err(|e| format!("TLS Error: {}", e))?;
-        let client = imap::connect((domain, port), domain, &tls)
-            .map_err(|e| format!("IMAP Connection error: {}", e))?;
-        let mut session = client
-            .login(&username, &password)
-            .map_err(|e| format!("IMAP Login failed: {}", e.0))?;
+    tokio::time::timeout(
+        Duration::from_secs(60),
+        tokio::task::spawn_blocking(move || {
+            let domain = server.trim();
+            let client = connect_imap_tls(domain, port)?;
+            let mut session = client
+                .login(&username, &password)
+                .map_err(|e| format!("IMAP Login failed: {}", e.0))?;
 
         let target_folder = if folder.trim().is_empty() { "INBOX" } else { folder.trim() };
         let mailbox = session
@@ -834,7 +860,13 @@ async fn fetch_imap_emails(
         }
 
         // Search for all unseen messages so no unread email is ever missed
-        let unseen_seqs: std::collections::HashSet<u32> = session.search("UNSEEN").unwrap_or_default();
+        let unseen_seqs: std::collections::HashSet<u32> = match session.search("UNSEEN") {
+            Ok(set) => set,
+            Err(e) => {
+                eprintln!("[PureTidings IMAP] UNSEEN search failed on {}: {}", domain, e);
+                std::collections::HashSet::new()
+            }
+        };
 
         let max_fetch = if limit == 0 { 30 } else { limit.max(30) };
         let mut target_seqs: std::collections::BTreeSet<u32> = unseen_seqs.into_iter().collect();
@@ -865,19 +897,17 @@ async fn fetch_imap_emails(
             return Ok(Vec::new());
         }
 
-        let mut messages = session.fetch(&range, "(UID FLAGS BODY.PEEK[])");
-        if messages.is_err() {
-            messages = session.fetch(&range, "(UID FLAGS BODY[])");
-        }
-        if messages.is_err() {
-            messages = session.fetch(&range, "(UID FLAGS RFC822)");
-        }
-        let messages = messages.map_err(|e| format!("Failed to fetch messages: {}", e))?;
+        // Always use BODY.PEEK[] (never BODY[] / RFC822) to avoid silently marking unread messages \Seen on server
+        let messages = session
+            .fetch(&range, "(UID FLAGS BODY.PEEK[])")
+            .map_err(|e| format!("Failed to fetch messages: {}", e))?;
 
         let mut items = Vec::new();
 
         for msg in messages.iter().rev() {
-            let uid = msg.uid.unwrap_or(msg.message);
+            let Some(uid) = msg.uid else {
+                continue;
+            };
             let flags = msg.flags();
             let is_unread = !flags.iter().any(|f| matches!(f, imap::types::Flag::Seen));
 
@@ -907,7 +937,7 @@ async fn fetch_imap_emails(
                         let raw = if !content_text.is_empty() {
                             content_text.replace('\n', " ")
                         } else {
-                            content_html.replace("<[^>]+>", " ")
+                            strip_html_tags(&content_html)
                         };
                         let s = raw.split_whitespace().collect::<Vec<_>>().join(" ");
                         if s.chars().count() > 280 {
@@ -958,8 +988,10 @@ async fn fetch_imap_emails(
 
         let _ = session.logout();
         Ok(items)
-    })
+        }),
+    )
     .await
+    .map_err(|_| "IMAP fetch timed out after 60 seconds".to_string())?
     .map_err(|e| format!("Task execution error: {}", e))?
 }
 
@@ -973,31 +1005,31 @@ async fn mark_imap_email_read(
     uid: u32,
     read: bool,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
-        let domain = server.trim();
-        let tls = native_tls::TlsConnector::builder()
-            .build()
-            .map_err(|e| format!("TLS Error: {}", e))?;
-        let client = imap::connect((domain, port), domain, &tls)
-            .map_err(|e| format!("IMAP Connection error: {}", e))?;
-        let mut session = client
-            .login(&username, &password)
-            .map_err(|e| format!("IMAP Login failed: {}", e.0))?;
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        tokio::task::spawn_blocking(move || {
+            let domain = server.trim();
+            let client = connect_imap_tls(domain, port)?;
+            let mut session = client
+                .login(&username, &password)
+                .map_err(|e| format!("IMAP Login failed: {}", e.0))?;
 
-        let target_folder = if folder.trim().is_empty() { "INBOX" } else { folder.trim() };
-        session
-            .select(target_folder)
-            .map_err(|e| format!("Failed to select folder '{}': {}", target_folder, e))?;
+            let target_folder = if folder.trim().is_empty() { "INBOX" } else { folder.trim() };
+            session
+                .select(target_folder)
+                .map_err(|e| format!("Failed to select folder '{}': {}", target_folder, e))?;
 
-        let flag_action = if read { "+FLAGS (\\Seen)" } else { "-FLAGS (\\Seen)" };
-        session
-            .uid_store(format!("{}", uid), flag_action)
-            .map_err(|e| format!("Failed to update flags: {}", e))?;
+            let flag_action = if read { "+FLAGS (\\Seen)" } else { "-FLAGS (\\Seen)" };
+            session
+                .uid_store(format!("{}", uid), flag_action)
+                .map_err(|e| format!("Failed to update flags: {}", e))?;
 
-        let _ = session.logout();
-        Ok(())
-    })
+            let _ = session.logout();
+            Ok(())
+        }),
+    )
     .await
+    .map_err(|_| "IMAP flag update timed out after 30 seconds".to_string())?
     .map_err(|e| format!("Task execution error: {}", e))?
 }
 
@@ -1009,32 +1041,32 @@ async fn mark_all_imap_emails_read(
     password: String,
     folder: String,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
-        let domain = server.trim();
-        let tls = native_tls::TlsConnector::builder()
-            .build()
-            .map_err(|e| format!("TLS Error: {}", e))?;
-        let client = imap::connect((domain, port), domain, &tls)
-            .map_err(|e| format!("IMAP Connection error: {}", e))?;
-        let mut session = client
-            .login(&username, &password)
-            .map_err(|e| format!("IMAP Login failed: {}", e.0))?;
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        tokio::task::spawn_blocking(move || {
+            let domain = server.trim();
+            let client = connect_imap_tls(domain, port)?;
+            let mut session = client
+                .login(&username, &password)
+                .map_err(|e| format!("IMAP Login failed: {}", e.0))?;
 
-        let target_folder = if folder.trim().is_empty() { "INBOX" } else { folder.trim() };
-        let mailbox = session
-            .select(target_folder)
-            .map_err(|e| format!("Failed to select folder '{}': {}", target_folder, e))?;
+            let target_folder = if folder.trim().is_empty() { "INBOX" } else { folder.trim() };
+            let mailbox = session
+                .select(target_folder)
+                .map_err(|e| format!("Failed to select folder '{}': {}", target_folder, e))?;
 
-        if mailbox.exists > 0 {
-            session
-                .store(format!("1:{}", mailbox.exists), "+FLAGS (\\Seen)")
-                .map_err(|e| format!("Failed to mark all as seen: {}", e))?;
-        }
+            if mailbox.exists > 0 {
+                session
+                    .store(format!("1:{}", mailbox.exists), "+FLAGS (\\Seen)")
+                    .map_err(|e| format!("Failed to mark all as seen: {}", e))?;
+            }
 
-        let _ = session.logout();
-        Ok(())
-    })
+            let _ = session.logout();
+            Ok(())
+        }),
+    )
     .await
+    .map_err(|_| "IMAP mark-all-read timed out after 30 seconds".to_string())?
     .map_err(|e| format!("Task execution error: {}", e))?
 }
 
@@ -1046,32 +1078,32 @@ async fn mark_all_imap_emails_unread(
     password: String,
     folder: String,
 ) -> Result<(), String> {
-    tokio::task::spawn_blocking(move || {
-        let domain = server.trim();
-        let tls = native_tls::TlsConnector::builder()
-            .build()
-            .map_err(|e| format!("TLS Error: {}", e))?;
-        let client = imap::connect((domain, port), domain, &tls)
-            .map_err(|e| format!("IMAP Connection error: {}", e))?;
-        let mut session = client
-            .login(&username, &password)
-            .map_err(|e| format!("IMAP Login failed: {}", e.0))?;
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        tokio::task::spawn_blocking(move || {
+            let domain = server.trim();
+            let client = connect_imap_tls(domain, port)?;
+            let mut session = client
+                .login(&username, &password)
+                .map_err(|e| format!("IMAP Login failed: {}", e.0))?;
 
-        let target_folder = if folder.trim().is_empty() { "INBOX" } else { folder.trim() };
-        let mailbox = session
-            .select(target_folder)
-            .map_err(|e| format!("Failed to select folder '{}': {}", target_folder, e))?;
+            let target_folder = if folder.trim().is_empty() { "INBOX" } else { folder.trim() };
+            let mailbox = session
+                .select(target_folder)
+                .map_err(|e| format!("Failed to select folder '{}': {}", target_folder, e))?;
 
-        if mailbox.exists > 0 {
-            session
-                .store(format!("1:{}", mailbox.exists), "-FLAGS (\\Seen)")
-                .map_err(|e| format!("Failed to mark all as unread: {}", e))?;
-        }
+            if mailbox.exists > 0 {
+                session
+                    .store(format!("1:{}", mailbox.exists), "-FLAGS (\\Seen)")
+                    .map_err(|e| format!("Failed to mark all as unread: {}", e))?;
+            }
 
-        let _ = session.logout();
-        Ok(())
-    })
+            let _ = session.logout();
+            Ok(())
+        }),
+    )
     .await
+    .map_err(|_| "IMAP mark-all-unread timed out after 30 seconds".to_string())?
     .map_err(|e| format!("Task execution error: {}", e))?
 }
 

@@ -17,7 +17,7 @@
 - **Fluid Responsive Reader Typography:** Dynamic font scaling (`clamp(1.15rem, 4.2vw, 1.45rem)`) and mobile portrait header stacking prevent oversized titles on small screens.
 - **External Browser Integration:** Seamless link opening in your system default browser on desktop and Android (`tauri-plugin-opener`).
 - **Nextcloud & WebDAV Cross-Device Sync:** Seamless, privacy-preserving cross-device synchronization between desktop and mobile via any Nextcloud, ownCloud, MagentaCloud, or WebDAV server with Set-Union article status merging and zero third-party cloud lock-in.
-- **Desktop Browser Satellite Extension (Companion):** Dedicated Chromium extension (`puretidings-extension/`) connecting via high-speed local HTTP loopback (`127.0.0.1:41789`) for 1-click web feed subscriptions and live bidirectional synchronization of read status, favorites, and AI summary cart.
+- **Desktop Browser Satellite Extension (Companion):** Dedicated Chromium extension (`satellite-extension/`) connecting via high-speed local HTTP loopback (`127.0.0.1:41789`) for 1-click web feed subscriptions and live bidirectional synchronization of read status, favorites, and AI summary cart.
 - **Automated Local Backups & OPML:** Full OPML 2.0 import/export, direct clipboard/text restoration, and automated daily JSON backups to a dedicated local directory.
 - **Multi-Platform Native Packages:** Automated CI/CD release builds for Windows (`.exe`, `.msi`), Linux (`.AppImage`, `.deb`, `.rpm`), and Android (`.apk`).
 
@@ -64,7 +64,7 @@ PureTidings Desktop & Mobile features native, zero-middleman cloud synchronizati
 
 ## 🛰️ Desktop Browser Satellite Extension (Companion)
 
-Located in [`puretidings-extension/`](../puretidings-extension/), the **PureTidings Satellite** is a dedicated Manifest V3 companion extension for desktop Chromium browsers (Google Chrome, Brave, Microsoft Edge, Vivaldi).
+Located in [`satellite-extension/`](./satellite-extension/), the **PureTidings Satellite** is a dedicated Manifest V3 companion extension for desktop Chromium browsers (Google Chrome, Brave, Microsoft Edge, Vivaldi).
 
 ### 🌟 How It Works
 - **Zero-Cloud Local Loopback Bridge (`127.0.0.1:41789`):** PureTidings Desktop launches a lightweight local HTTP server. The extension detects the running application instantly and pairs via localhost without requiring cloud accounts or internet routing.

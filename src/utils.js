@@ -859,7 +859,10 @@ function applyRulesToPost(post, rules, readLinksSet) {
     const enabledRules = rules.filter(rule => rule.enabled !== false);
     
     enabledRules.forEach(rule => {
-        const postValue = String(post[rule.field] || '');
+        const rawFieldValue = rule.field === 'desc'
+            ? (post.description || post.snippet || post.fullContentText || post.content || post.desc || '')
+            : (post[rule.field] || '');
+        const postValue = String(rawFieldValue);
         const ruleValue = (rule.value || '').trim();
         if (!ruleValue) return;
 

@@ -22,6 +22,7 @@
   --input-color: #e8eaed;
   --link-color: #8ab4f8;
   --visited-link-color: #c58af9;
+  --link-visited-color: #c58af9;
   --unread-indicator-color: var(--primary-color);
   --header-bg: #2d2e30;
 }
@@ -72,7 +73,7 @@
   border-left: 4px solid var(--secondary-color); /* Rahmen in Hintergrundfarbe */
 }
 .dark-mode #posts-container .post-item:hover {
-  background-color: var(--hover-bg-color);
+  background-color: var(--hover-bg);
 }
 .dark-mode #posts-container .post-item.read {
   background-color: transparent;
@@ -92,7 +93,7 @@
 
 /* Spezifische Hover-Farbe für Feed-Auswahl im Popup */
 .dark-mode .select-options li:hover {
-  background-color: var(--hover-bg-color);
+  background-color: var(--hover-bg);
 }
 
 
@@ -114,13 +115,15 @@
 
 .dark-mode .post-item:hover,
 .dark-mode .feed-item-row:hover {
-  background-color: var(--hover-bg-color);
+  background-color: var(--hover-bg);
 }
 
+.dark-mode .post-title,
 .dark-mode .post-title a {
   color: var(--link-color);
 }
 
+.dark-mode .post-title:visited,
 .dark-mode .post-title a:visited {
   color: var(--visited-link-color);
 }
@@ -211,6 +214,9 @@
 .dark-mode input[type="search"],
 .dark-mode input[type="number"],
 .dark-mode input[type="time"],
+.dark-mode input[type="password"],
+.dark-mode input[type="email"],
+.dark-mode input[type="date"],
 .dark-mode textarea,
 .dark-mode select {
   background-color: var(--input-bg);

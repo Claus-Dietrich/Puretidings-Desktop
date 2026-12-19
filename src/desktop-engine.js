@@ -199,7 +199,7 @@
     // ==========================================
     // 3. Global Theme Management
     // ==========================================
-    function applyDesktopTheme(isDark) {
+    function applyDesktopTheme(isDark, persist = true) {
         if (isDark) {
             document.documentElement.classList.add('dark-mode');
             if (document.body) document.body.classList.add('dark-mode');
@@ -216,7 +216,9 @@
         if (mobileThemeBtn) {
             mobileThemeBtn.title = window.i18n ? window.i18n.t(isDark ? 'tooltip_theme_light' : 'tooltip_theme_dark') : (isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode');
         }
-        setSyncItem('darkMode', isDark);
+        if (persist) {
+            setSyncItem('darkMode', isDark);
+        }
     }
     window.applyDesktopTheme = applyDesktopTheme;
 
@@ -253,6 +255,9 @@
     // =========================================================================
     const memLocal = {};
     const memSync = {};
+    const dirtyLocalKeysBeforeIdb = new Set();
+    const dirtySyncKeysBeforeIdb = new Set();
+    let idbHydrationComplete = false;
     const storageListeners = [];
 
     // Populate initial memory cache from localStorage for instant synchronous startup
@@ -260,13 +265,18 @@
         for (let i = 0; i < localStorage.length; i++) {
             const k = localStorage.key(i);
             if (!k) continue;
-            if (k.startsWith('pt_local_') || k.startsWith('puretidings_local_')) {
-                const shortKey = k.replace('puretidings_local_', '').replace('pt_local_', '');
+            if (k.startsWith('puretidings_local_')) {
+                const shortKey = k.slice('puretidings_local_'.length);
+                try {
+                    memLocal[shortKey] = JSON.parse(localStorage.getItem(k));
+                } catch (_) {}
+            } else if (k.startsWith('pt_local_')) {
+                const shortKey = k.slice('pt_local_'.length);
                 try {
                     memLocal[shortKey] = JSON.parse(localStorage.getItem(k));
                 } catch (_) {}
             } else if (k.startsWith('pt_sync_')) {
-                const shortKey = k.replace('pt_sync_', '');
+                const shortKey = k.slice('pt_sync_'.length);
                 try {
                     memSync[shortKey] = JSON.parse(localStorage.getItem(k));
                 } catch (_) {}
@@ -407,17 +417,22 @@
             });
             console.log('[PureTidings Storage] Migration to IndexedDB completed successfully.');
         } else {
-            // IndexedDB already contains data: merge/load into memory
+            // IndexedDB already contains data: load into memory without clobbering early writes
             for (const k in idbLocal) {
-                memLocal[k] = idbLocal[k];
+                if (!dirtyLocalKeysBeforeIdb.has(k)) {
+                    memLocal[k] = idbLocal[k];
+                }
             }
             for (const k in idbSync) {
-                memSync[k] = idbSync[k];
+                if (!dirtySyncKeysBeforeIdb.has(k)) {
+                    memSync[k] = idbSync[k];
+                }
             }
             if (typeof scheduleSatelliteStateSync === 'function') {
                 scheduleSatelliteStateSync();
             }
         }
+        idbHydrationComplete = true;
 
         // Clean up pt_local_allPosts from localStorage to permanently free up the 5MB quota
         try {
@@ -585,8 +600,24 @@
     }
     window.flushWebdavSync = flushWebdavSync;
 
+    function awaitIdbTransaction(tx) {
+        if (!tx) return Promise.resolve();
+        return new Promise((resolve) => {
+            tx.oncomplete = () => resolve();
+            tx.onerror = (e) => {
+                console.error('[PureTidings Storage] IndexedDB transaction error:', e?.target?.error || e);
+                resolve();
+            };
+            tx.onabort = (e) => {
+                console.warn('[PureTidings Storage] IndexedDB transaction aborted:', e?.target?.error || e);
+                resolve();
+            };
+        });
+    }
+
     function setLocalItem(key, val) {
         memLocal[key] = val;
+        if (!idbHydrationComplete) dirtyLocalKeysBeforeIdb.add(key);
         openDatabase().then(db => {
             if (!db) return;
             try {
@@ -618,6 +649,7 @@
 
     function setSyncItem(key, val) {
         memSync[key] = val;
+        if (!idbHydrationComplete) dirtySyncKeysBeforeIdb.add(key);
         openDatabase().then(db => {
             if (!db) return;
             try {
@@ -667,9 +699,8 @@
                 },
                 set: function (items, callback) {
                     return new Promise(async (resolve) => {
-                        await openDatabase();
-                        const changes = {};
                         const db = await openDatabase();
+                        const changes = {};
                         let tx = null;
                         if (db) {
                             try {
@@ -702,12 +733,19 @@
                                 } catch (_) {}
                             }
                         }
+                        await awaitIdbTransaction(tx);
                         storageListeners.forEach(fn => {
                             try { fn(changes, 'local'); } catch (err) { console.error(err); }
                         });
 
                         // Trigger debounced WebDAV sync if any synced content genuinely changed
-                        const syncLocalKeys = ['readLinks', 'favoritedLinks', 'summaryLinks', 'feedTree', 'unreadArticleUrls'];
+                        const syncLocalKeys = [
+                            'readLinks', 'favoritedLinks', 'summaryLinks', 'feedTree',
+                            'readArticleUrls', 'unreadArticleUrls',
+                            'favoritedArticleUrls', 'unfavoritedArticleUrls',
+                            'summaryArticleUrls', 'unsummaryArticleUrls',
+                            'deletedFeedUrls', 'deletedFolderIds'
+                        ];
                         let hasGenuineSyncChange = false;
                         for (const k of syncLocalKeys) {
                             if (k in changes) {
@@ -738,9 +776,8 @@
                 },
                 remove: function (keys, callback) {
                     return new Promise(async (resolve) => {
-                        await openDatabase();
-                        const keyList = Array.isArray(keys) ? keys : [keys];
                         const db = await openDatabase();
+                        const keyList = Array.isArray(keys) ? keys : [keys];
                         let tx = null;
                         if (db) {
                             try {
@@ -761,6 +798,7 @@
                             }
                             try { localStorage.removeItem('pt_local_' + k); } catch (_) {}
                         });
+                        await awaitIdbTransaction(tx);
                         storageListeners.forEach(fn => {
                             try { fn(changes, 'local'); } catch (err) { console.error(err); }
                         });
@@ -770,12 +808,12 @@
                 },
                 clear: function (callback) {
                     return new Promise(async (resolve) => {
-                        await openDatabase();
                         const db = await openDatabase();
                         if (db) {
                             try {
                                 const tx = db.transaction('local', 'readwrite');
                                 tx.objectStore('local').clear();
+                                await awaitIdbTransaction(tx);
                             } catch (_) {}
                         }
                         for (const k in memLocal) delete memLocal[k];
@@ -819,9 +857,8 @@
                 },
                 set: function (items, callback) {
                     return new Promise(async (resolve) => {
-                        await openDatabase();
-                        const changes = {};
                         const db = await openDatabase();
+                        const changes = {};
                         let tx = null;
                         if (db) {
                             try {
@@ -847,15 +884,16 @@
                                 localStorage.setItem('pt_sync_' + k, JSON.stringify(items[k]));
                             } catch (_) {}
                             if (k === 'darkMode') {
-                                applyDesktopTheme(items[k]);
+                                applyDesktopTheme(items[k], false);
                             }
                         }
+                        await awaitIdbTransaction(tx);
                         storageListeners.forEach(fn => {
                             try { fn(changes, 'sync'); } catch (err) { console.error(err); }
                         });
 
                         // Trigger debounced WebDAV sync if any synced key genuinely changed
-                        const syncSyncKeys = ['rules', 'emailAccounts', 'appLanguage', 'syncWebdavEnabled', 'syncWebdavUrl', 'syncWebdavUser', 'syncWebdavPass', 'syncWebdavPath', 'syncWebdavAuto'];
+                        const syncSyncKeys = ['rules', 'emailAccounts', 'appLanguage', 'geminiApiKey', 'aiReportPrompt', 'youtubeAiPrompt', 'syncWebdavEnabled', 'syncWebdavUrl', 'syncWebdavUser', 'syncWebdavPass', 'syncWebdavPath', 'syncWebdavAuto'];
                         let hasGenuineSyncChange = false;
                         for (const k of syncSyncKeys) {
                             if (k in changes) {
@@ -886,9 +924,8 @@
                 },
                 remove: function (keys, callback) {
                     return new Promise(async (resolve) => {
-                        await openDatabase();
-                        const keyList = Array.isArray(keys) ? keys : [keys];
                         const db = await openDatabase();
+                        const keyList = Array.isArray(keys) ? keys : [keys];
                         let tx = null;
                         if (db) {
                             try {
@@ -1269,14 +1306,7 @@
         
         let parseError = doc.getElementsByTagName("parsererror");
         if (parseError.length > 0) {
-            const fixedXml = xmlString.replace(/<([a-zA-Z0-9:]+)([^>]+)>/g, (match, tagName, attrs) => {
-                const fixedAttrs = attrs.replace(/(\s+)([a-zA-Z0-9:\._\-]+)(?!\s*=)(?=\s|>|$)/g, '$1$2=""');
-                return `<${tagName}${fixedAttrs}>`;
-            });
-            doc = parser.parseFromString(fixedXml, "application/xml");
-            if (doc.getElementsByTagName("parsererror").length > 0) {
-                doc = parser.parseFromString(xmlString, "text/html");
-            }
+            doc = parser.parseFromString(xmlString, "text/html");
         }
 
         let items = doc.getElementsByTagName("item");
@@ -1840,6 +1870,30 @@
 
             const newAllPosts = { ...allPosts };
             const unreadCounts = { ...existingUnreadCounts };
+            const ruleMarkedReadLinks = new Set();
+
+            // Merge live readLinks state so concurrent user read/unread actions during refresh are never clobbered
+            function buildLiveMergedReadLinks() {
+                const liveSet = new Set(Array.isArray(memLocal.readLinks) ? memLocal.readLinks : readLinks);
+                for (const link of ruleMarkedReadLinks) {
+                    liveSet.add(link);
+                }
+                return liveSet;
+            }
+
+            let lastFlushAt = 0;
+            async function flushRefreshProgress(force = false) {
+                const nowMs = Date.now();
+                if (!force && nowMs - lastFlushAt < 800) return;
+                lastFlushAt = nowMs;
+                const liveReadSet = buildLiveMergedReadLinks();
+                const mergedPosts = { ...(memLocal.allPosts || {}), ...newAllPosts };
+                await chrome.storage.local.set({
+                    allPosts: mergedPosts,
+                    unreadCounts: { ...unreadCounts },
+                    readLinks: Array.from(liveReadSet)
+                });
+            }
 
             // Cache previously fetched images and authentic dates to prevent flickering or losing timestamps
             const existingImageMap = new Map();
@@ -1887,6 +1941,7 @@
                             }
                         }
                         if (posts && posts.length > 0) {
+                            const feedRuleReadSet = new Set();
                             posts.forEach(p => {
                                 if (!p.featuredImage && existingImageMap.has(p.link)) {
                                     p.featuredImage = existingImageMap.get(p.link);
@@ -1902,43 +1957,46 @@
                                     }
                                 }
                                 if (typeof applyRulesToPost === 'function') {
-                                    applyRulesToPost(p, rules, readLinksSet);
+                                    applyRulesToPost(p, rules, feedRuleReadSet);
                                 }
                             });
+                            feedRuleReadSet.forEach(l => ruleMarkedReadLinks.add(l));
                             newAllPosts[feed.id] = posts;
 
+                            const liveReadSet = buildLiveMergedReadLinks();
                             let count = 0;
                             posts.forEach(p => {
-                                if (!p.isHidden && !readLinksSet.has(p.link)) count++;
+                                if (!p.isHidden && !liveReadSet.has(p.link)) count++;
                             });
                             unreadCounts[feed.id] = count;
 
-                            // Save incrementally to render in UI
-                            await chrome.storage.local.set({
-                                allPosts: { ...newAllPosts },
-                                unreadCounts: { ...unreadCounts },
-                                readLinks: Array.from(readLinksSet)
-                            });
+                            // Throttled incremental save to avoid O(N^2) IndexedDB write storms
+                            await flushRefreshProgress(false);
 
-                            // Background fetch missing og:images for newest articles
+                            // Background fetch missing og:images for newest articles (patch only featuredImage by link)
                             const missingImages = posts.filter(p => !p.featuredImage && p.link && p.link.startsWith('http')).slice(0, 12);
                             if (missingImages.length > 0) {
                                 (async () => {
-                                    let anyFound = false;
+                                    const foundByLink = new Map();
                                     await Promise.all(missingImages.map(async (p) => {
                                         try {
                                             const og = await findOgImage(p.link);
                                             if (og) {
-                                                p.featuredImage = og;
-                                                anyFound = true;
+                                                foundByLink.set(p.link, og);
                                             }
                                         } catch (_) {}
                                     }));
-                                    if (anyFound) {
+                                    if (foundByLink.size > 0) {
                                         const cur = await chrome.storage.local.get('allPosts');
-                                        const updatedPosts = cur.allPosts || {};
-                                        updatedPosts[feed.id] = posts;
-                                        await chrome.storage.local.set({ allPosts: { ...updatedPosts } });
+                                        const updatedPosts = { ...(cur.allPosts || {}) };
+                                        if (Array.isArray(updatedPosts[feed.id])) {
+                                            updatedPosts[feed.id] = updatedPosts[feed.id].map(item =>
+                                                (item && item.link && foundByLink.has(item.link))
+                                                    ? { ...item, featuredImage: foundByLink.get(item.link) }
+                                                    : item
+                                            );
+                                            await chrome.storage.local.set({ allPosts: updatedPosts });
+                                        }
                                     }
                                 })();
                             }
@@ -1950,59 +2008,56 @@
                 ...activeEmailAccounts.map(async (account) => {
                     try {
                         const feedId = 'email_' + account.id;
-                        const posts = await fetchSingleEmailAccountNative(account, readLinksSet, rules);
+                        const emailReadSet = buildLiveMergedReadLinks();
+                        const posts = await fetchSingleEmailAccountNative(account, emailReadSet, rules);
                         newAllPosts[feedId] = posts;
+
+                        // Record any emails already marked read on IMAP server
+                        posts.forEach(p => {
+                            if (p.link && emailReadSet.has(p.link)) {
+                                ruleMarkedReadLinks.add(p.link);
+                            }
+                        });
 
                         let count = 0;
                         posts.forEach(p => {
-                            if (!p.isHidden && !readLinksSet.has(p.link)) count++;
+                            if (!p.isHidden && !emailReadSet.has(p.link)) count++;
                         });
                         unreadCounts[feedId] = count;
 
-                        await chrome.storage.local.set({
-                            allPosts: { ...newAllPosts },
-                            unreadCounts: { ...unreadCounts },
-                            readLinks: Array.from(readLinksSet)
-                        });
+                        await flushRefreshProgress(false);
                     } catch (err) {
                         console.warn(`[PureTidings Desktop] Error fetching emails for ${account.name || account.username}:`, err);
                     }
                 })
             ]);
 
+            const finalLiveReadSet = buildLiveMergedReadLinks();
             // Final sync: Non-destructive preservation of unread counts
             for (const feed of feeds) {
-                if (unreadCounts[feed.id] === undefined) {
-                    if (newAllPosts[feed.id] && newAllPosts[feed.id].length > 0) {
-                        let count = 0;
-                        newAllPosts[feed.id].forEach(p => {
-                            if (!p.isHidden && !readLinksSet.has(p.link)) count++;
-                        });
-                        unreadCounts[feed.id] = count;
-                    } else {
-                        unreadCounts[feed.id] = existingUnreadCounts[feed.id] || 0;
-                    }
+                if (newAllPosts[feed.id] && newAllPosts[feed.id].length > 0) {
+                    let count = 0;
+                    newAllPosts[feed.id].forEach(p => {
+                        if (!p.isHidden && !finalLiveReadSet.has(p.link)) count++;
+                    });
+                    unreadCounts[feed.id] = count;
+                } else if (unreadCounts[feed.id] === undefined) {
+                    unreadCounts[feed.id] = existingUnreadCounts[feed.id] || 0;
                 }
             }
             for (const acc of activeEmailAccounts) {
                 const fId = 'email_' + acc.id;
-                if (unreadCounts[fId] === undefined) {
-                    if (newAllPosts[fId] && newAllPosts[fId].length > 0) {
-                        let count = 0;
-                        newAllPosts[fId].forEach(p => {
-                            if (!p.isHidden && !readLinksSet.has(p.link)) count++;
-                        });
-                        unreadCounts[fId] = count;
-                    } else {
-                        unreadCounts[fId] = existingUnreadCounts[fId] || 0;
-                    }
+                if (newAllPosts[fId] && newAllPosts[fId].length > 0) {
+                    let count = 0;
+                    newAllPosts[fId].forEach(p => {
+                        if (!p.isHidden && !finalLiveReadSet.has(p.link)) count++;
+                    });
+                    unreadCounts[fId] = count;
+                } else if (unreadCounts[fId] === undefined) {
+                    unreadCounts[fId] = existingUnreadCounts[fId] || 0;
                 }
             }
-            await chrome.storage.local.set({
-                allPosts: newAllPosts,
-                unreadCounts: unreadCounts,
-                readLinks: Array.from(readLinksSet)
-            });
+            await flushRefreshProgress(true);
 
             if (feedTreeUpdated) {
                 await chrome.storage.local.set({ feedTree });
@@ -2410,12 +2465,12 @@
             for (const fId in allPosts) {
                 (allPosts[fId] || []).forEach(p => {
                     if (p.link) {
+                        readLinksSet.delete(p.link);
                         unreadMap[p.link] = now;
                         delete readMap[p.link];
                     }
                 });
             }
-            readLinksSet.clear();
 
             for (const fId in allPosts) {
                 let count = 0;
@@ -2461,6 +2516,9 @@
         if (typeof syncSatelliteStateToRust === 'function') {
             syncSatelliteStateToRust();
         }
+        if (typeof scheduleWebdavDebouncedSync === 'function') {
+            scheduleWebdavDebouncedSync(3000);
+        }
     }
     window.markAllAsUnreadNative = markAllAsUnreadNative;
 
@@ -2478,7 +2536,9 @@
         }
         // Direct fetch from Google API if utils.js isn't available or fails
         try {
-            const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey}`);
+            const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+                headers: { 'x-goog-api-key': apiKey }
+            });
             if (res.ok) {
                 const data = await res.json();
                 const supported = (data.models || [])
@@ -2524,7 +2584,7 @@
         let lastErrorMsg = null;
 
         for (const model of modelsToTry) {
-            const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${cleanApiKey}`;
+            const baseUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
             const bodyStr = JSON.stringify({
                 contents: [{
                     parts: [{
@@ -2533,11 +2593,14 @@
                 }]
             });
 
-            // 1. Try standard browser fetch first (CORS allowed by Google APIs)
+            // 1. Try standard browser fetch first (CORS allowed by Google APIs, key sent via header)
             try {
-                const res = await fetch(url, {
+                const res = await fetch(baseUrl, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-goog-api-key': cleanApiKey
+                    },
                     body: bodyStr
                 });
 
@@ -2551,17 +2614,24 @@
                 } else {
                     const errData = await res.json().catch(() => null);
                     lastErrorMsg = errData?.error?.message || `HTTP Error ${res.status} (${res.statusText})`;
+                    const errReason = errData?.error?.details?.[0]?.reason || errData?.error?.status || '';
                     console.warn(`[PureTidings Desktop] Model ${model} returned error:`, lastErrorMsg);
+                    if (res.status === 401 || res.status === 403 || errReason === 'API_KEY_INVALID' || /api key not valid/i.test(lastErrorMsg)) {
+                        throw new Error(`Invalid or unauthorized Gemini API Key: ${lastErrorMsg}`);
+                    }
                     continue;
                 }
             } catch (fetchErr) {
+                if (fetchErr && /Invalid or unauthorized Gemini API Key/i.test(fetchErr.message || '')) {
+                    throw fetchErr;
+                }
                 console.warn(`[PureTidings Desktop] Direct fetch for model ${model} failed, trying IPC post_url:`, fetchErr);
             }
 
             // 2. Native Rust IPC fallback if fetch is blocked
             try {
                 const resText = await tauriInvoke('post_url', {
-                    url,
+                    url: `${baseUrl}?key=${encodeURIComponent(cleanApiKey)}`,
                     body: bodyStr,
                     userAgent: 'PureTidingsDesktop/1.0'
                 });
@@ -2574,6 +2644,9 @@
             } catch (ipcErr) {
                 lastErrorMsg = ipcErr?.message || ipcErr?.toString() || lastErrorMsg;
                 console.warn(`[PureTidings Desktop] Native post_url for model ${model} failed:`, lastErrorMsg);
+                if (/401|403|API_KEY_INVALID|api key not valid/i.test(lastErrorMsg || '')) {
+                    throw new Error(`Invalid or unauthorized Gemini API Key: ${lastErrorMsg}`);
+                }
             }
         }
 
@@ -2931,7 +3004,7 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
             contentEl.innerHTML = html;
             if (headerTitle) {
                 headerTitle.textContent = type === 'youtube'
-                    ? (window.i18n ? window.i18n.t('reader_ai_yt_summary') : '🎥 AI Video Summary')
+                    ? (window.i18n ? window.i18n.t('reader_ai_video_summary') : '🎥 AI Video Summary')
                     : (window.i18n ? window.i18n.t('reader_ai_summary') : '🤖 AI Article Summary');
             }
             if (promptInput && prompt) {
@@ -2946,6 +3019,13 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
     async function summarizeAnyUrl(inputUrl) {
         const cleanUrl = inputUrl.trim();
         if (!cleanUrl) return;
+
+        // Check Gemini API Key BEFORE opening modal so modal never gets stuck in loading state
+        const { geminiApiKey: precheckKey } = await chrome.storage.sync.get('geminiApiKey');
+        if (!precheckKey || !precheckKey.trim()) {
+            alert("Please set your Google Gemini API Key in Settings first to generate AI summaries.");
+            return;
+        }
 
         openReaderModal({
             url: cleanUrl,
@@ -2992,7 +3072,7 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
                         <div class="ai-summary-card">
                             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
                                 <h3 style="margin: 0; display: flex; align-items: center; gap: 8px;">
-                                    <span>🎥</span> ${window.i18n ? window.i18n.t('reader_ai_yt_summary') : 'AI Video Summary'}
+                                    <span>🎥</span> ${window.i18n ? window.i18n.t('reader_ai_video_summary') : 'AI Video Summary'}
                                 </h3>
                                 <span style="font-size: 11px; opacity: 0.7;">Powered by Gemini</span>
                             </div>
@@ -3421,9 +3501,7 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
 
     function updateFetchCountdownUI() {
         try {
-            const lang = (window.i18n && typeof window.i18n.getCurrentLanguage === 'function') 
-                ? window.i18n.getCurrentLanguage() 
-                : 'en';
+            const lang = (window.i18n && window.i18n.currentLanguage) || 'en';
             const info = {
                 nextFetchTimestamp: window.nextFetchTimestamp || 0,
                 isFetching: !!(window.isFetchingFeeds || window.isRefreshingAllFeeds),
@@ -3774,15 +3852,6 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
                 }
             }
         }
-        if (!cleanFolder) {
-            const lbl = document.getElementById('backup-tab-folder-label');
-            if (lbl && lbl.textContent && !lbl.textContent.includes('Default browser')) {
-                cleanFolder = sanitizeFolderPath(lbl.textContent);
-                if (cleanFolder) {
-                    await chrome.storage.sync.set({ backupFolderPath: cleanFolder });
-                }
-            }
-        }
 
         if (cleanFolder) {
             const targetPath = joinPath(cleanFolder, filename);
@@ -3832,7 +3901,10 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
             const jsonFilename = `puretidings-backup-${timestamp}.json`;
             const jsonRes = await saveBackupFile(jsonFilename, json, 'application/json', cleanFolder);
 
-            await chrome.storage.local.set({ lastAutoBackupDate: todayStr });
+            const backupSucceeded = (!cleanFolder) || (opmlRes.directWrite && jsonRes.directWrite);
+            if (backupSucceeded) {
+                await chrome.storage.local.set({ lastAutoBackupDate: todayStr });
+            }
 
             const destMsg = (opmlRes.directWrite && opmlRes.path)
                 ? `Saved directly to: ${cleanFolder}`
@@ -6962,7 +7034,7 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
                 if (!container) return;
                 container.style.display = 'block';
                 const headerTitle = document.getElementById('reader-ai-header-title');
-                if (headerTitle) headerTitle.textContent = window.i18n ? window.i18n.t('reader_ai_yt_summary') : '🎥 AI Video Summary';
+                if (headerTitle) headerTitle.textContent = window.i18n ? window.i18n.t('reader_ai_video_summary') : '🎥 AI Video Summary';
 
                 const { youtubeAiPrompt } = await chrome.storage.sync.get('youtubeAiPrompt');
                 const currentLang = (window.i18n && window.i18n.currentLanguage) || 'en';
@@ -8703,35 +8775,69 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
             try {
                 const parser = new DOMParser();
                 const doc = parser.parseFromString(text, "text/xml");
-                const outlines = doc.querySelectorAll('outline[xmlUrl]');
-                if (!outlines || outlines.length === 0) {
-                    showStatusBadge('opml-status-box', 'error', `✗ No RSS feeds found in "${fileName}".`);
+                const body = doc.querySelector('body') || doc.documentElement;
+                if (!body) {
+                    showStatusBadge('opml-status-box', 'error', `✗ Invalid OPML file "${fileName}".`);
                     return;
                 }
 
                 const { feedTree = [] } = await chrome.storage.local.get('feedTree');
                 let addedCount = 0;
-                outlines.forEach(o => {
-                    const url = o.getAttribute('xmlUrl');
-                    const name = o.getAttribute('title') || o.getAttribute('text') || url;
-                    if (url) {
-                        feedTree.push({
-                            id: 'feed-' + Date.now() + '-' + Math.random().toString(36).substr(2, 6),
-                            name: name.trim(),
-                            url: url.trim(),
-                            type: 'feed',
-                            fetchOgImage: true
-                        });
-                        addedCount++;
+                let skippedCount = 0;
+
+                function getXmlUrl(el) {
+                    return el.getAttribute('xmlUrl') || el.getAttribute('xmlurl') || el.getAttribute('XMLURL') || '';
+                }
+
+                function processOutlines(parentEl, targetChildren) {
+                    const directOutlines = Array.from(parentEl.children || []).filter(c => c.tagName && c.tagName.toLowerCase() === 'outline');
+                    for (const o of directOutlines) {
+                        const url = getXmlUrl(o).trim();
+                        const name = (o.getAttribute('title') || o.getAttribute('text') || url || 'Untitled').trim();
+                        if (url) {
+                            if (typeof findFeedByUrlInTree === 'function' && findFeedByUrlInTree(feedTree, url)) {
+                                skippedCount++;
+                                continue;
+                            }
+                            targetChildren.push({
+                                id: 'feed-' + Date.now() + '-' + Math.random().toString(36).substr(2, 6),
+                                name: name || url,
+                                url,
+                                type: 'feed',
+                                fetchOgImage: true
+                            });
+                            addedCount++;
+                        } else if (o.children && o.children.length > 0) {
+                            let existingFolder = targetChildren.find(n => n.type === 'folder' && (n.name || '').trim().toLowerCase() === name.toLowerCase());
+                            if (!existingFolder) {
+                                existingFolder = {
+                                    id: 'folder-' + Date.now() + '-' + Math.random().toString(36).substr(2, 6),
+                                    name,
+                                    type: 'folder',
+                                    children: []
+                                };
+                                targetChildren.push(existingFolder);
+                            }
+                            if (!Array.isArray(existingFolder.children)) existingFolder.children = [];
+                            processOutlines(o, existingFolder.children);
+                        }
                     }
-                });
+                }
+
+                processOutlines(body, feedTree);
+
+                if (addedCount === 0 && skippedCount === 0) {
+                    showStatusBadge('opml-status-box', 'error', `✗ No RSS feeds found in "${fileName}".`);
+                    return;
+                }
 
                 const now = Date.now();
                 await chrome.storage.local.set({ feedTree, feedTreeUpdatedAt: now, feedTreeLastEditedLocally: now });
-                showStatusBadge('opml-status-box', 'success', `✓ Successfully imported ${addedCount} feed(s) from "${fileName}"!`);
-                showInAppToast('OPML Import', `Imported ${addedCount} feed(s) successfully!`);
+                const skipNote = skippedCount > 0 ? ` (${skippedCount} duplicate(s) skipped)` : '';
+                showStatusBadge('opml-status-box', 'success', `✓ Successfully imported ${addedCount} feed(s) from "${fileName}"${skipNote}!`);
+                showInAppToast('OPML Import', `Imported ${addedCount} feed(s) successfully${skipNote}!`);
                 renderSettingsFeeds();
-                refreshAllFeedsNative();
+                if (addedCount > 0) refreshAllFeedsNative();
             } catch (err) {
                 showStatusBadge('opml-status-box', 'error', `✗ Failed to import OPML: ${err.message || err}`);
             }
@@ -9110,24 +9216,40 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
             }
             scanBase(mergedTree);
 
-            // 2. Add any brand new folders created in incomingTree that don't exist in base and were not deleted
-            function findNewFolders(nodes) {
+            // 2. Add any brand new folders created in incomingTree preserving parent hierarchy
+            function placeFolderInParent(nodes, parentId, folderObj) {
+                for (const n of nodes) {
+                    if (n.type === 'folder' && String(n.id) === String(parentId)) {
+                        if (!Array.isArray(n.children)) n.children = [];
+                        n.children.push(folderObj);
+                        return true;
+                    }
+                    if (n.type === 'folder' && Array.isArray(n.children)) {
+                        if (placeFolderInParent(n.children, parentId, folderObj)) return true;
+                    }
+                }
+                return false;
+            }
+            function findNewFolders(nodes, parentFolderId = null) {
                 for (const n of nodes) {
                     if (n.type === 'folder' && n.id && !existingFolderIds.has(String(n.id)) && !deletedFolderIds[String(n.id)]) {
-                        mergedTree.push({
+                        const newFolder = {
                             id: n.id,
                             name: n.name,
                             type: 'folder',
                             children: []
-                        });
+                        };
+                        if (!parentFolderId || !placeFolderInParent(mergedTree, parentFolderId, newFolder)) {
+                            mergedTree.push(newFolder);
+                        }
                         existingFolderIds.add(String(n.id));
                     }
                     if (n.type === 'folder' && Array.isArray(n.children)) {
-                        findNewFolders(n.children);
+                        findNewFolders(n.children, n.id);
                     }
                 }
             }
-            findNewFolders(incomingTree);
+            findNewFolders(incomingTree, null);
 
             // 3. Find any brand new feeds added in incomingTree that do NOT exist in base and were not deleted
             const newlyAddedFeeds = [];
@@ -9185,216 +9307,6 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
                 hasChanges,
                 newlyAddedFeeds: newlyAddedFeeds.map(i => i.feed)
             };
-        }
-
-        function mergeSyncData(remote, localState) {
-            if (!remote || typeof remote !== 'object') {
-                return { mergedLocal: localState.local, mergedSync: localState.sync, hasChanges: false, newlyAddedFeeds: [] };
-            }
-
-            let hasChanges = false;
-            const mergedLocal = { ...(localState.local || {}) };
-            const mergedSync = { ...(localState.sync || {}) };
-
-            // 1. Deleted items tombstone merge (max timestamp)
-            const localDeletedFeeds = { ...(mergedLocal.deletedFeedUrls || {}) };
-            const remoteDeletedFeeds = remote.deletedFeedUrls || {};
-            for (const u in remoteDeletedFeeds) {
-                localDeletedFeeds[u] = Math.max(localDeletedFeeds[u] || 0, remoteDeletedFeeds[u]);
-            }
-            mergedLocal.deletedFeedUrls = localDeletedFeeds;
-
-            const localDeletedFolders = { ...(mergedLocal.deletedFolderIds || {}) };
-            const remoteDeletedFolders = remote.deletedFolderIds || {};
-            for (const id in remoteDeletedFolders) {
-                localDeletedFolders[id] = Math.max(localDeletedFolders[id] || 0, remoteDeletedFolders[id]);
-            }
-            mergedLocal.deletedFolderIds = localDeletedFolders;
-
-            // 1b. Unread articles tombstone merge
-            const localUnreadArticles = { ...(mergedLocal.unreadArticleUrls || {}) };
-            const remoteUnreadArticles = remote.unreadArticleUrls || {};
-            for (const u in remoteUnreadArticles) {
-                localUnreadArticles[u] = Math.max(localUnreadArticles[u] || 0, remoteUnreadArticles[u]);
-            }
-            mergedLocal.unreadArticleUrls = localUnreadArticles;
-
-            // 1c. Unfavorited articles tombstone merge
-            const localUnfavoritedArticles = { ...(mergedLocal.unfavoritedArticleUrls || {}) };
-            const remoteUnfavoritedArticles = remote.unfavoritedArticleUrls || {};
-            for (const u in remoteUnfavoritedArticles) {
-                localUnfavoritedArticles[u] = Math.max(localUnfavoritedArticles[u] || 0, remoteUnfavoritedArticles[u]);
-            }
-            mergedLocal.unfavoritedArticleUrls = localUnfavoritedArticles;
-
-            // 1d. Unsummary articles tombstone merge
-            const localUnsummaryArticles = { ...(mergedLocal.unsummaryArticleUrls || {}) };
-            const remoteUnsummaryArticles = remote.unsummaryArticleUrls || {};
-            for (const u in remoteUnsummaryArticles) {
-                localUnsummaryArticles[u] = Math.max(localUnsummaryArticles[u] || 0, remoteUnsummaryArticles[u]);
-            }
-            mergedLocal.unsummaryArticleUrls = localUnsummaryArticles;
-
-            // 2. Read links merge (respecting unread tombstones)
-            const localRead = new Set(Array.isArray(mergedLocal.readLinks) ? mergedLocal.readLinks : []);
-            const remoteRead = Array.isArray(remote.readLinks) ? remote.readLinks : [];
-            let readChanged = false;
-            remoteRead.forEach(link => {
-                if (link && !localUnreadArticles[link] && !localRead.has(link)) {
-                    localRead.add(link);
-                    readChanged = true;
-                }
-            });
-            if (readChanged) {
-                mergedLocal.readLinks = Array.from(localRead);
-                hasChanges = true;
-            }
-
-            const localFav = new Set(Array.isArray(mergedLocal.favoritedLinks) ? mergedLocal.favoritedLinks : []);
-            // Purge locally unfavorited links
-            for (const u in localUnfavoritedArticles) {
-                if (localFav.has(u)) {
-                    localFav.delete(u);
-                    hasChanges = true;
-                }
-            }
-            const remoteFav = Array.isArray(remote.favoritedLinks) ? remote.favoritedLinks : [];
-            let favChanged = false;
-            remoteFav.forEach(link => {
-                if (link && !localUnfavoritedArticles[link] && !localFav.has(link)) {
-                    localFav.add(link);
-                    favChanged = true;
-                }
-            });
-            if (favChanged) {
-                mergedLocal.favoritedLinks = Array.from(localFav);
-                hasChanges = true;
-            }
-
-            const localSum = new Set(Array.isArray(mergedLocal.summaryLinks) ? mergedLocal.summaryLinks : []);
-            // Purge locally unsummary links
-            for (const u in localUnsummaryArticles) {
-                if (localSum.has(u)) {
-                    localSum.delete(u);
-                    hasChanges = true;
-                }
-            }
-            const remoteSum = Array.isArray(remote.summaryLinks) ? remote.summaryLinks : [];
-            let sumChanged = false;
-            remoteSum.forEach(link => {
-                if (link && !localUnsummaryArticles[link] && !localSum.has(link)) {
-                    localSum.add(link);
-                    sumChanged = true;
-                }
-            });
-            if (sumChanged) {
-                mergedLocal.summaryLinks = Array.from(localSum);
-                hasChanges = true;
-            }
-
-            // 3. Intelligent Bidirectional FeedTree & Folder merge
-            const localTree = Array.isArray(mergedLocal.feedTree) ? mergedLocal.feedTree : [];
-            const remoteTree = Array.isArray(remote.feedTree) ? remote.feedTree : [];
-            const localTreeUpdated = mergedLocal.feedTreeUpdatedAt || 0;
-            const remoteTreeUpdated = remote.feedTreeUpdatedAt || remote.updatedAt || 0;
-            const baseTree = (localTreeUpdated >= remoteTreeUpdated) ? localTree : remoteTree;
-            const incomingTree = (localTreeUpdated >= remoteTreeUpdated) ? remoteTree : localTree;
-
-            const treeMergeResult = mergeFeedTrees(baseTree, incomingTree, localDeletedFeeds, localDeletedFolders);
-            if (treeMergeResult.hasChanges || baseTree === remoteTree) {
-                mergedLocal.feedTree = treeMergeResult.mergedTree;
-                mergedLocal.feedTreeUpdatedAt = Math.max(localTreeUpdated, remoteTreeUpdated);
-                hasChanges = true;
-            }
-            const newlyAddedFeeds = treeMergeResult.newlyAddedFeeds || [];
-
-            // 4. Rules merge
-            if (Array.isArray(remote.rules) && remote.rules.length > 0) {
-                const localRules = Array.isArray(mergedSync.rules) ? [...mergedSync.rules] : [];
-                const ruleKeys = new Set(localRules.map(r => `${r.field}|${r.condition}|${r.value}|${r.action}`));
-                let rulesUpdated = false;
-                remote.rules.forEach(rr => {
-                    const key = `${rr.field}|${rr.condition}|${rr.value}|${rr.action}`;
-                    if (!ruleKeys.has(key)) {
-                        localRules.push(rr);
-                        ruleKeys.add(key);
-                        rulesUpdated = true;
-                    }
-                });
-                if (rulesUpdated) {
-                    mergedSync.rules = localRules;
-                    hasChanges = true;
-                }
-            }
-
-            // 5. Email accounts merge
-            if (Array.isArray(remote.emailAccounts) && remote.emailAccounts.length > 0) {
-                const localAccounts = Array.isArray(mergedSync.emailAccounts) ? [...mergedSync.emailAccounts] : [];
-                const accKeys = new Set(localAccounts.map(a => `${a.server}|${a.username}`));
-                let accUpdated = false;
-                remote.emailAccounts.forEach(ra => {
-                    const key = `${ra.server}|${ra.username}`;
-                    if (!accKeys.has(key)) {
-                        localAccounts.push(ra);
-                        accKeys.add(key);
-                        accUpdated = true;
-                    }
-                });
-                if (accUpdated) {
-                    mergedSync.emailAccounts = localAccounts;
-                    hasChanges = true;
-                }
-            }
-
-            // 6. Settings merge (Gemini API Key, Prompts, Preferences)
-            if (remote.geminiApiKey && !mergedSync.geminiApiKey) {
-                mergedSync.geminiApiKey = remote.geminiApiKey;
-                hasChanges = true;
-            }
-            if (remote.aiReportPrompt && (!mergedSync.aiReportPrompt || isLegacyGenericPrompt(mergedSync.aiReportPrompt))) {
-                mergedSync.aiReportPrompt = remote.aiReportPrompt;
-                hasChanges = true;
-            }
-            if (remote.youtubeAiPrompt && (!mergedSync.youtubeAiPrompt || isLegacyGenericPrompt(mergedSync.youtubeAiPrompt))) {
-                mergedSync.youtubeAiPrompt = remote.youtubeAiPrompt;
-                hasChanges = true;
-            }
-            if (remote.fetchSchedule && !mergedSync.fetchSchedule) {
-                mergedSync.fetchSchedule = remote.fetchSchedule;
-                hasChanges = true;
-            }
-            if (remote.checkInterval !== undefined && mergedSync.checkInterval === undefined) {
-                mergedSync.checkInterval = remote.checkInterval;
-                hasChanges = true;
-            }
-            if (remote.randomizeFetch !== undefined && mergedSync.randomizeFetch === undefined) {
-                mergedSync.randomizeFetch = remote.randomizeFetch;
-                hasChanges = true;
-            }
-            if (remote.showNotification !== undefined && mergedSync.showNotification === undefined) {
-                mergedSync.showNotification = remote.showNotification;
-                hasChanges = true;
-            }
-            if (remote.showSummaryNotification !== undefined && mergedSync.showSummaryNotification === undefined) {
-                mergedSync.showSummaryNotification = remote.showSummaryNotification;
-                hasChanges = true;
-            }
-            if (remote.summaryInterval !== undefined && mergedSync.summaryInterval === undefined) {
-                mergedSync.summaryInterval = remote.summaryInterval;
-                hasChanges = true;
-            }
-            if (remote.darkMode !== undefined && mergedSync.darkMode === undefined) {
-                mergedSync.darkMode = remote.darkMode;
-                applyDesktopTheme(remote.darkMode);
-                hasChanges = true;
-            }
-            if (remote.appLanguage && remote.appLanguage !== mergedSync.appLanguage && !mergedSync.appLanguage) {
-                mergedSync.appLanguage = remote.appLanguage;
-                if (window.i18n) window.i18n.setLanguage(remote.appLanguage);
-                hasChanges = true;
-            }
-
-            return { mergedLocal, mergedSync, hasChanges, newlyAddedFeeds };
         }
 
         async function testWebdavConnection() {
@@ -10028,18 +9940,33 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
 
                 lastWebdavSyncTime = now;
                 try { localStorage.setItem('pt_last_webdav_sync_time', String(now)); } catch (_) {}
-                await chrome.storage.local.set({
+                const syncMetaUpdate = {
                     lastWebdavSyncTime: now,
-                    feedTreeUpdatedAt: finalTreeUpdatedAt,
-                    feedTreeLastEditedLocally: 0
-                });
+                    feedTreeUpdatedAt: finalTreeUpdatedAt
+                };
+                // Only clear feedTreeLastEditedLocally if no concurrent local edit happened while sync was in flight
+                if ((memLocal.feedTreeLastEditedLocally || 0) === localLastEdited) {
+                    syncMetaUpdate.feedTreeLastEditedLocally = 0;
+                }
+                await chrome.storage.local.set(syncMetaUpdate);
 
-                const feedCount = (finalTree || []).reduce((acc, n) => acc + (n.type === 'feed' ? 1 : (n.children ? n.children.filter(c => c.type === 'feed').length : 0)), 0);
-                const folderCount = (finalTree || []).filter(n => n.type === 'folder').length;
+                let feedCount = 0;
+                let folderCount = 0;
+                function countTreeNodes(nodes) {
+                    for (const n of (nodes || [])) {
+                        if (n.type === 'feed') feedCount++;
+                        else if (n.type === 'folder') {
+                            folderCount++;
+                            if (Array.isArray(n.children)) countTreeNodes(n.children);
+                        }
+                    }
+                }
+                countTreeNodes(finalTree);
                 const timeStr = new Date().toLocaleTimeString();
 
                 if (statusBox) {
                     statusBox.style.display = 'block';
+                    statusBox.dataset.syncStatus = 'success';
                     statusBox.style.background = 'rgba(40, 167, 69, 0.15)';
                     statusBox.style.color = '#28a745';
                     const newFeedsNotice = newlyAddedFeeds.length > 0 ? `<br>• Received: ${newlyAddedFeeds.length} new feed(s)` : '';
@@ -10048,7 +9975,7 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
                         : ((typeof i18n !== 'undefined' && i18n.t('settings_webdav_sync_success')) || 'Synchronized successfully');
                     statusBox.innerHTML = `<strong>${escapeHTML(actionLabel)} (${escapeHTML(timeStr)})</strong><br><span style="font-size: 11px; opacity: 0.9;">• File: ${escapeHTML(remotePath)}<br>• Current: ${feedCount} Feeds, ${folderCount} Folders${newFeedsNotice}</span>`;
                     setTimeout(() => {
-                        if (statusBox && statusBox.innerHTML.includes('✓')) statusBox.style.display = 'none';
+                        if (statusBox && statusBox.dataset.syncStatus === 'success') statusBox.style.display = 'none';
                     }, 8000);
                 }
                 if (options.manual) {

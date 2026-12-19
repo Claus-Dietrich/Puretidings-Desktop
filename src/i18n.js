@@ -169,7 +169,7 @@
             email_btn_save_account: "Save Account",
             email_btn_update_account: "Update Account",
             email_app_pw_notice_title: "Notice for Gmail, Outlook & iCloud:",
-            email_app_pw_notice_desc: "Major email providers require an App Password (Anwendungspasswort) when 2-Factor-Authentication is active. Generate one in your Google/Microsoft account settings under Security -> 2-Step Verification -> App Passwords.",
+            email_app_pw_notice_desc: "Major email providers require an App Password when 2-Factor Authentication is active. Generate one in your Google/Microsoft account settings under Security -> 2-Step Verification -> App Passwords.",
             email_configured_heading: "Configured Email Inboxes",
             email_no_accounts_configured: "No email accounts configured yet.",
             email_btn_check_now: "Check Now 🔄",
@@ -1176,7 +1176,7 @@
         let text = langData[key] || translations['en'][key] || key;
         if (params && typeof params === 'object') {
             for (const [k, v] of Object.entries(params)) {
-                text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), v);
+                text = text.replace(new RegExp(`\\{${k}\\}`, 'g'), () => String(v));
             }
         }
         return text;
@@ -1277,6 +1277,7 @@
     window.i18n = {
         translations,
         get currentLanguage() { return currentLang; },
+        getCurrentLanguage: () => currentLang,
         t,
         setLanguage,
         applyTranslations,
