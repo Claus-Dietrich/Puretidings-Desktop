@@ -91,26 +91,46 @@ jobs:
           mkdir -p src-tauri/gen/android/app/src/main/res
           cp -r src-tauri/icons/android/* src-tauri/gen/android/app/src/main/res/
 
-      - name: Generate Release Keystore and Signing Config
+      - name: Configure Release Keystore and Signing Config
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           mkdir -p src-tauri/gen/android/app
-          keytool -genkeypair -v \
-            -keystore src-tauri/gen/android/release.keystore \
-            -alias puretidings \
-            -keyalg RSA \
-            -keysize 2048 \
-            -validity 10000 \
-            -storepass puretidings123 \
-            -keypass puretidings123 \
-            -dname "CN=PureTidings, OU=Mobile, O=PureTidings, L=Berlin, S=Berlin, C=DE"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
+            echo "Using persistent Android release keystore from GitHub Secrets."
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > src-tauri/gen/android/release.keystore
+            KEY_PASS="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            KEY_ALIAS="$ANDROID_KEY_ALIAS"
+            STORE_PASS="$ANDROID_KEYSTORE_PASSWORD"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS secrets are not configured. Falling back to an ephemeral keystore; Android in-place updates will fail until persistent keystore secrets are configured."
+            STORE_PASS=$(openssl rand -hex 16)
+            KEY_PASS="$STORE_PASS"
+            KEY_ALIAS="puretidings"
+            echo "::add-mask::$STORE_PASS"
+            keytool -genkeypair -v \
+              -keystore src-tauri/gen/android/release.keystore \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$STORE_PASS" \
+              -keypass "$KEY_PASS" \
+              -dname "CN=PureTidings, OU=Mobile, O=PureTidings, L=Berlin, S=Berlin, C=DE"
+          fi
 
           cp src-tauri/gen/android/release.keystore src-tauri/gen/android/app/release.keystore
 
           cat <<EOF > src-tauri/gen/android/keystore.properties
-          password=puretidings123
-          keyAlias=puretidings
+          password=$STORE_PASS
+          keyPassword=$KEY_PASS
+          keyAlias=$KEY_ALIAS
           storeFile=release.keystore
           EOF
+          chmod 600 src-tauri/gen/android/keystore.properties src-tauri/gen/android/release.keystore src-tauri/gen/android/app/release.keystore
 
       - name: Build Android APK (Release)
         run: |
@@ -143,7 +163,15 @@ jobs:
               echo "Using apksigner at: $APKSIGNER"
               if ! "$APKSIGNER" verify build-artifacts/PureTidings_aarch64.apk 2>/dev/null; then
                 echo "Signing APK with apksigner..."
-                "$APKSIGNER" sign --ks src-tauri/gen/android/release.keystore --ks-pass pass:puretidings123 --ks-key-alias puretidings build-artifacts/PureTidings_aarch64.apk
+                STORE_PASS=$(grep '^password=' src-tauri/gen/android/keystore.properties | cut -d'=' -f2-)
+                KEY_PASS=$(grep '^keyPassword=' src-tauri/gen/android/keystore.properties | cut -d'=' -f2-)
+                KEY_ALIAS=$(grep '^keyAlias=' src-tauri/gen/android/keystore.properties | cut -d'=' -f2-)
+                "$APKSIGNER" sign \
+                  --ks src-tauri/gen/android/release.keystore \
+                  --ks-pass "pass:$STORE_PASS" \
+                  --key-pass "pass:${KEY_PASS:-$STORE_PASS}" \
+                  --ks-key-alias "$KEY_ALIAS" \
+                  build-artifacts/PureTidings_aarch64.apk
               fi
               echo "Verifying final APK signature..."
               "$APKSIGNER" verify -v build-artifacts/PureTidings_aarch64.apk
@@ -171,29 +199,43 @@ jobs:
           echo "Target release tag: $TAG_NAME"
 
           echo "Waiting for Desktop release $TAG_NAME to be published..."
+          RELEASE_FOUND=0
           for i in {1..60}; do
             HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: token ${{ secrets.GITHUB_TOKEN }}" \
               "https://api.github.com/repos/${{ github.repository }}/releases/tags/$TAG_NAME")
             if [ "$HTTP_STATUS" = "200" ]; then
               echo "Published release $TAG_NAME is available!"
+              RELEASE_FOUND=1
               break
             fi
             echo "Release not published yet (status $HTTP_STATUS, attempt $i/60). Waiting 10 seconds..."
             sleep 10
           done
 
+          if [ "$RELEASE_FOUND" -ne 1 ]; then
+            echo "ERROR: Desktop release $TAG_NAME did not appear within 10 minutes."
+            exit 1
+          fi
+
           echo "Waiting 30 seconds for desktop asset streams to stabilize before attaching APK..."
           sleep 30
 
           echo "Uploading PureTidings_aarch64.apk to GitHub Release $TAG_NAME..."
+          UPLOAD_OK=0
           for attempt in {1..5}; do
             if gh release upload "$TAG_NAME" build-artifacts/PureTidings_aarch64.apk --clobber; then
               echo "APK upload succeeded on attempt $attempt."
+              UPLOAD_OK=1
               break
             fi
             echo "Upload failed on attempt $attempt, retrying in 15 seconds..."
             sleep 15
           done
+
+          if [ "$UPLOAD_OK" -ne 1 ]; then
+            echo "ERROR: Failed to upload PureTidings_aarch64.apk after 5 attempts."
+            exit 1
+          fi
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
