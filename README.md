@@ -83,14 +83,14 @@ Located in [`satellite-extension/`](./satellite-extension/), the **PureTidings S
 PureTidings runs smoothly and natively on Chromebooks:
 
 ### Method 1: Native Linux App (.deb) via Crostini (Recommended for Intel & AMD Chromebooks)
-1. **Enable Linux:** Open ChromeOS **Settings** > **Advanced** > **Developers** and click **Turn On** next to **Linux development environment (Beta / Crostini)**.
-2. **Download Package:** Download the latest `PureTidings_amd64.deb` from [GitHub Releases](https://github.com/Claus-Dietrich/Puretidings-Desktop/releases/latest).
-3. **Move to Linux Files:** In the ChromeOS **Files** app, drag the `.deb` file into your **Linux files** folder.
-4. **Install:** Double-click or right-click the file and choose **"Install with Linux"**, or open the Linux Terminal and run:
+1. **Enable Linux:** Open ChromeOS **Settings** > **Advanced** > **Developers** and click **Turn On** next to **Linux development environment (Crostini)**.
+2. **Download & Install via Linux Terminal:** Copy the latest `.deb` link (`PureTidings_<version>_amd64.deb`) from [GitHub Releases](https://github.com/Claus-Dietrich/Puretidings-Desktop/releases/latest), open the ChromeOS **Terminal** (`penguin`), and run:
    ```bash
-   sudo dpkg -i PureTidings_*_amd64.deb && sudo apt-get install -f
+   curl -fSL -o pt.deb "<paste-deb-url-from-releases>"
+   sudo apt update && sudo apt install -y ./pt.deb
    ```
-5. **Launch:** PureTidings will appear directly in your ChromeOS App Launcher with full window resizing, offline storage, and keyboard shortcuts.
+   *(`apt` automatically installs recommended packages `fonts-noto-color-emoji` and `zenity` for icons and file pickers.)*
+3. **Launch:** PureTidings will appear directly in your ChromeOS App Launcher with full window resizing, offline storage, and keyboard shortcuts.
 
 ### Method 2: Android App (.apk) via ARCVM (Recommended for ARM-based Chromebooks)
 1. On ARM-based Chromebooks (MediaTek, Qualcomm Snapdragon, Rockchip), download `PureTidings_aarch64.apk` from [GitHub Releases](https://github.com/Claus-Dietrich/Puretidings-Desktop/releases/latest).

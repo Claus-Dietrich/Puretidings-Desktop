@@ -33,7 +33,11 @@
     ],
     "linux": {
       "deb": {
-        "desktopTemplate": "templates/puretidings.desktop"
+        "desktopTemplate": "templates/puretidings.desktop",
+        "recommends": [
+          "fonts-noto-color-emoji",
+          "zenity"
+        ]
       }
     },
     "icon": [
