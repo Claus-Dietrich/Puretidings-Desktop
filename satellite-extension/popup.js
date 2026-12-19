@@ -82,22 +82,14 @@ document.addEventListener('DOMContentLoaded', async () => {
           readLinks: desktopData.readLinks || [],
           favoritedLinks: desktopData.favoritedLinks || [],
           summaryLinks: desktopData.summaryLinks || [],
-          unreadCounts: desktopData.unreadCounts || {}
+          unreadCounts: desktopData.unreadCounts || {},
+          hasGeminiApiKey: !!(desktopData.hasGeminiApiKey || desktopData.geminiApiKey)
         });
         const syncUpdates = {};
         try {
-          const curSync = await chrome.storage.sync.get(['rules', 'geminiApiKey', 'customAiPrompt', 'youtubeAiPrompt']).catch(() => ({}));
+          const curSync = await chrome.storage.sync.get(['rules']).catch(() => ({}));
           if (desktopData.rules && JSON.stringify(curSync?.rules) !== JSON.stringify(desktopData.rules)) {
             syncUpdates.rules = desktopData.rules;
-          }
-          if (desktopData.geminiApiKey && curSync?.geminiApiKey !== desktopData.geminiApiKey) {
-            syncUpdates.geminiApiKey = desktopData.geminiApiKey;
-          }
-          if (desktopData.customAiPrompt && curSync?.customAiPrompt !== desktopData.customAiPrompt) {
-            syncUpdates.customAiPrompt = desktopData.customAiPrompt;
-          }
-          if (desktopData.youtubeAiPrompt && curSync?.youtubeAiPrompt !== desktopData.youtubeAiPrompt) {
-            syncUpdates.youtubeAiPrompt = desktopData.youtubeAiPrompt;
           }
           if (Object.keys(syncUpdates).length > 0) {
             await chrome.storage.sync.set(syncUpdates);
@@ -371,9 +363,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     });
 
-    // Check for AI Key to show the button
+    // Check for AI availability flag (or legacy key) to show the button
+    const localAiData = await chrome.storage.local.get('hasGeminiApiKey');
     const aiData = await chrome.storage.sync.get('geminiApiKey');
-    if (aiData.geminiApiKey && aiData.geminiApiKey.trim() !== '') {
+    if (localAiData.hasGeminiApiKey || (aiData.geminiApiKey && aiData.geminiApiKey.trim() !== '')) {
         aiAnalyzePageButton.classList.remove('hidden');
     }
     aiAnalyzePageButton.addEventListener('click', handleAiAnalyzePage);
@@ -438,7 +431,9 @@ async function populateFeedSelector() {
           const header = document.createElement('li');
           header.className = 'folder-option-header';
           header.style.paddingLeft = `${level * 12 + 10}px`;
-          header.innerHTML = `<span>📁 ${decodeHTML(node.name)}</span>`;
+          const headerSpan = document.createElement('span');
+          headerSpan.textContent = `📁 ${decodeHTML(node.name)}`;
+          header.appendChild(headerSpan);
           selectOptions.appendChild(header);
           
           if (node.children && node.children.length > 0) {
@@ -455,7 +450,7 @@ async function populateFeedSelector() {
           const faviconUrl = getFaviconUrl(node.url); 
 
           li.innerHTML = `
-            <img src="${faviconUrl}" class="feed-favicon" alt="" onerror="this.src='128.png'">
+            <img src="${escapeHTML(faviconUrl)}" class="feed-favicon" alt="" onerror="this.src='128.png'">
             <span class="feed-option-name">${escapeHTML(decodeHTML(node.name))}</span>
             ${count > 0 ? `<span class="option-count">(${count})</span>` : ''}
           `;
@@ -1299,12 +1294,16 @@ async function displayScanResults(foundFeeds, errorMsg = null) {
   collectFeeds(currentFeedTree);
 
   if (errorMsg) {
-    scanResultsContainer.innerHTML = `<p>${errorMsg}</p>`;
+    const p = document.createElement('p');
+    p.textContent = String(errorMsg);
+    scanResultsContainer.appendChild(p);
     return;
   }
 
   if (!foundFeeds || foundFeeds.length === 0) {
-    scanResultsContainer.innerHTML = `<p>No feeds found on this page.</p>`;
+    const p = document.createElement('p');
+    p.textContent = 'No feeds found on this page.';
+    scanResultsContainer.appendChild(p);
     return;
   }
 
@@ -1324,19 +1323,25 @@ async function displayScanResults(foundFeeds, errorMsg = null) {
     const item = document.createElement('div');
     item.className = 'found-feed-item';
 
-    let title = feed.title || feed.url;
+    let title = String(feed.title || feed.url || '');
     if (title.length > 40) title = title.substring(0, 37) + '...';
 
     const isAlreadyAdded = checkIsFeedAlreadyAdded(feed, allExistingFeeds);
 
-    item.innerHTML = `
-      <span title="${feed.url}">${feed.isCurrentPage ? 'Current URL: ' : ''}${title}</span>
-      <button data-url="${feed.url}" data-title="${feed.title || feed.url}" ${isAlreadyAdded ? 'disabled' : ''}>
-        ${isAlreadyAdded ? 'Added' : 'Add'}
-      </button>
-    `;
+    const span = document.createElement('span');
+    span.title = String(feed.url || '');
+    span.textContent = `${feed.isCurrentPage ? 'Current URL: ' : ''}${title}`;
 
-    item.querySelector('button').addEventListener('click', async (e) => {
+    const btnEl = document.createElement('button');
+    btnEl.dataset.url = String(feed.url || '');
+    btnEl.dataset.title = String(feed.title || feed.url || '');
+    btnEl.disabled = !!isAlreadyAdded;
+    btnEl.textContent = isAlreadyAdded ? 'Added' : 'Add';
+
+    item.appendChild(span);
+    item.appendChild(btnEl);
+
+    btnEl.addEventListener('click', async (e) => {
       const btn = e.target;
       const url = btn.dataset.url;
       let feedTitle = btn.dataset.title;

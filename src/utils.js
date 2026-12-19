@@ -912,39 +912,141 @@ function applyRulesToPost(post, rules, readLinksSet) {
 }
 
 /**
- * Sanitizes HTML content by removing tags and attributes that trigger Chrome extension errors
- * when injected via innerHTML (like deprecated meta tags or head sections).
+ * Validates that a URL uses an allowed safe scheme (http, https, mailto, relative, or safe raster data URI for images).
+ */
+function sanitizeSafeUrl(rawUrl, allowDataImage = false) {
+    if (!rawUrl || typeof rawUrl !== 'string') return '';
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return '';
+    // Strip ASCII control chars and whitespace used to bypass scheme checks
+    const normalized = trimmed.replace(/[\u0000-\u0020]+/g, '');
+    if (normalized.startsWith('#') || (normalized.startsWith('/') && !normalized.startsWith('//'))) {
+        return trimmed;
+    }
+    const lower = normalized.toLowerCase();
+    if (lower.startsWith('https://') || lower.startsWith('http://') || lower.startsWith('mailto:')) {
+        return trimmed;
+    }
+    if (allowDataImage && /^data:image\/(png|jpeg|jpg|gif|webp|avif|bmp);base64,/i.test(normalized)) {
+        return trimmed;
+    }
+    // Relative path without scheme (e.g. "images/pic.jpg") — reject anything with a colon before slash/query/hash
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(normalized)) {
+        return trimmed;
+    }
+    return '';
+}
+
+/**
+ * Strict DOM-based HTML allowlist sanitizer preventing XSS in privileged WebView contexts.
  */
 function sanitizeHtmlForInlining(html) {
-    if (!html || typeof html !== 'string') return html;
-    
-    let clean = html;
-    
-    // 1. Remove <head> section if present
-    if (clean.includes('<head>')) {
-        clean = clean.replace(/<head>[\s\S]*?<\/head>/gi, '');
+    if (!html || typeof html !== 'string') return '';
+
+    const STRIP_WITH_CONTENT = new Set([
+        'script', 'style', 'iframe', 'object', 'embed', 'applet', 'svg', 'math',
+        'head', 'meta', 'link', 'base', 'title', 'template', 'noscript',
+        'form', 'input', 'button', 'textarea', 'select', 'option', 'frame', 'frameset'
+    ]);
+
+    const ALLOWED_TAGS = new Set([
+        'a', 'abbr', 'article', 'aside', 'b', 'bdi', 'bdo', 'blockquote', 'br',
+        'caption', 'cite', 'code', 'col', 'colgroup', 'data', 'dd', 'del', 'details',
+        'dfn', 'div', 'dl', 'dt', 'em', 'figcaption', 'figure', 'footer',
+        'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'i', 'img', 'ins',
+        'kbd', 'li', 'main', 'mark', 'nav', 'ol', 'p', 'picture', 'pre', 'q',
+        'rp', 'rt', 'ruby', 's', 'samp', 'section', 'small', 'source', 'span',
+        'strong', 'sub', 'summary', 'sup', 'table', 'tbody', 'td', 'tfoot', 'th',
+        'thead', 'time', 'tr', 'u', 'ul', 'var', 'wbr'
+    ]);
+
+    const ALLOWED_ATTRS = new Set([
+        'href', 'src', 'srcset', 'alt', 'title', 'class', 'id', 'width', 'height',
+        'loading', 'decoding', 'referrerpolicy', 'target', 'rel', 'colspan', 'rowspan',
+        'dir', 'lang', 'datetime', 'open', 'start', 'type', 'style',
+        'data-seconds', 'data-src', 'data-original', 'data-lazy-src', 'data-video-id'
+    ]);
+
+    try {
+        const parser = new DOMParser();
+        const doc = parser.parseFromString(html, 'text/html');
+        if (!doc || !doc.body) return '';
+
+        const walk = (node) => {
+            const children = Array.from(node.childNodes);
+            for (const child of children) {
+                if (child.nodeType === Node.COMMENT_NODE) {
+                    child.remove();
+                    continue;
+                }
+                if (child.nodeType !== Node.ELEMENT_NODE) {
+                    continue;
+                }
+
+                const tag = child.tagName.toLowerCase();
+                if (STRIP_WITH_CONTENT.has(tag)) {
+                    child.remove();
+                    continue;
+                }
+
+                walk(child);
+
+                if (!ALLOWED_TAGS.has(tag)) {
+                    // Unwrap disallowed non-dangerous container while keeping sanitized children
+                    while (child.firstChild) {
+                        node.insertBefore(child.firstChild, child);
+                    }
+                    child.remove();
+                    continue;
+                }
+
+                for (const attr of Array.from(child.attributes)) {
+                    const name = attr.name.toLowerCase();
+                    if (name.startsWith('on') || !ALLOWED_ATTRS.has(name)) {
+                        child.removeAttribute(attr.name);
+                        continue;
+                    }
+                    if (name === 'href') {
+                        const safe = sanitizeSafeUrl(attr.value, false);
+                        if (!safe) child.removeAttribute(attr.name);
+                        else child.setAttribute('href', safe);
+                    } else if (name === 'src' || name === 'data-src' || name === 'data-original' || name === 'data-lazy-src') {
+                        const safe = sanitizeSafeUrl(attr.value, tag === 'img');
+                        if (!safe) child.removeAttribute(attr.name);
+                        else child.setAttribute(attr.name, safe);
+                    } else if (name === 'srcset') {
+                        const safeEntries = attr.value.split(',').map(part => {
+                            const pieces = part.trim().split(/\s+/);
+                            const safeU = sanitizeSafeUrl(pieces[0], tag === 'img' || tag === 'source');
+                            return safeU ? (pieces[1] ? `${safeU} ${pieces[1]}` : safeU) : '';
+                        }).filter(Boolean);
+                        if (safeEntries.length > 0) child.setAttribute('srcset', safeEntries.join(', '));
+                        else child.removeAttribute('srcset');
+                    } else if (name === 'style') {
+                        const val = attr.value || '';
+                        if (/expression\s*\(|javascript:|vbscript:|@import|behavior\s*:|-moz-binding|url\s*\(/i.test(val)) {
+                            child.removeAttribute('style');
+                        }
+                    }
+                }
+
+                if (tag === 'a' && child.getAttribute('target') === '_blank') {
+                    child.setAttribute('rel', 'noopener noreferrer');
+                }
+            }
+        };
+
+        walk(doc.body);
+        return doc.body.innerHTML;
+    } catch (e) {
+        console.warn('[PureTidings] HTML sanitizer fallback:', e);
+        return escapeHTML(html);
     }
-    
-    // 2. Remove all <meta> tags
-    clean = clean.replace(/<meta[\s\S]*?>/gi, '');
-    
-    // 3. Remove all <script> and <style> tags for safety and consistent layout
-    clean = clean.replace(/<script[\s\S]*?<\/script>/gi, '');
-    clean = clean.replace(/<style[\s\S]*?<\/style>/gi, '');
-
-    // 4. Remove all <title> and <link> tags from body
-    clean = clean.replace(/<title[\s\S]*?<\/title>/gi, '');
-    clean = clean.replace(/<link[\s\S]*?>/gi, '');
-
-    // 5. Clean problematic meta properties and deprecated iframe attributes
-    clean = clean.replace(/([,;]\s*)?target-densitydpi=[^;\"\s>]+(\s*[,;])?/gi, '');
-    clean = clean.replace(/gesture=\"media\"/gi, 'allow=\"autoplay\"'); // Fix deprecated YouTube attribute
-    clean = clean.replace(/allowfullscreen=\"(true|1)?\"/gi, 'allow=\"fullscreen\"'); // Modernize fullscreen
-    
-    clean = clean.replace(/([,;]\s*)(?=["'>])/g, '');
-    clean = clean.replace(/,\s*,/g, ',').replace(/;\s*;/g, ';');
-    
-    return clean;
+}
+if (typeof window !== 'undefined') {
+    window.sanitizeSafeUrl = sanitizeSafeUrl;
+    window.sanitizeHtmlForInlining = sanitizeHtmlForInlining;
+    window.sanitizeHtmlStrict = sanitizeHtmlForInlining;
 }
 
 /**

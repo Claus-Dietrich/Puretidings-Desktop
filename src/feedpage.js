@@ -542,7 +542,7 @@ function renderTreeView(postsByFeed) {
         const refreshFolderTitle = window.i18n ? window.i18n.t('tooltip_refresh_folder') : 'Refresh all feeds in this folder';
         const markFolderReadTitle = window.i18n ? window.i18n.t('tooltip_mark_folder_read') : 'Mark all feeds in this folder as read';
 
-        li.innerHTML = `<div class="tree-node-content"><span class="tree-toggle">${toggleText}</span><span class="tree-node-title">${escapeHTML(decodeHTML(node.name))}${folderCountSpan}</span><button type="button" class="folder-refresh-btn feed-single-refresh-btn" data-id="${node.id}" title="${refreshFolderTitle}" data-i18n-title="tooltip_refresh_folder">🔄</button><button type="button" class="folder-mark-read-btn feed-mark-read-btn" data-id="${node.id}" title="${markFolderReadTitle}" data-i18n-title="tooltip_mark_folder_read">✓</button></div>`;
+        li.innerHTML = `<div class="tree-node-content"><span class="tree-toggle">${toggleText}</span><span class="tree-node-title">${escapeHTML(decodeHTML(node.name))}${folderCountSpan}</span><button type="button" class="folder-refresh-btn feed-single-refresh-btn" data-id="${escapeHTML(String(node.id))}" title="${escapeHTML(refreshFolderTitle)}" data-i18n-title="tooltip_refresh_folder">🔄</button><button type="button" class="folder-mark-read-btn feed-mark-read-btn" data-id="${escapeHTML(String(node.id))}" title="${escapeHTML(markFolderReadTitle)}" data-i18n-title="tooltip_mark_folder_read">✓</button></div>`;
         
         const ul = document.createElement('ul');
         ul.className = 'folder-children' + (isCollapsed ? ' hidden' : '');
@@ -573,7 +573,7 @@ function renderTreeView(postsByFeed) {
         const refreshFeedTitle = window.i18n ? window.i18n.t('tooltip_refresh_feed') : 'Refresh this feed';
         const markFeedReadTitle = window.i18n ? window.i18n.t('tooltip_mark_feed_read') : 'Mark this feed as read';
 
-        li.innerHTML = `<div class="tree-node-content"><span class="tree-toggle">${toggleText}</span><img src="${faviconUrl}" class="feed-favicon" alt="icon" onerror="this.src='128.png'"><span class="tree-node-title">${escapeHTML(decodeHTML(node.name))}${feedCountSpan}</span><button type="button" class="feed-single-refresh-btn" data-id="${node.id}" title="${refreshFeedTitle}" data-i18n-title="tooltip_refresh_feed">🔄</button><button type="button" class="feed-mark-read-btn" data-id="${node.id}" title="${markFeedReadTitle}" data-i18n-title="tooltip_mark_feed_read">✓</button></div>`;
+        li.innerHTML = `<div class="tree-node-content"><span class="tree-toggle">${toggleText}</span><img src="${escapeHTML(faviconUrl)}" class="feed-favicon" alt="icon" onerror="this.src='128.png'"><span class="tree-node-title">${escapeHTML(decodeHTML(node.name))}${feedCountSpan}</span><button type="button" class="feed-single-refresh-btn" data-id="${escapeHTML(String(node.id))}" title="${escapeHTML(refreshFeedTitle)}" data-i18n-title="tooltip_refresh_feed">🔄</button><button type="button" class="feed-mark-read-btn" data-id="${escapeHTML(String(node.id))}" title="${escapeHTML(markFeedReadTitle)}" data-i18n-title="tooltip_mark_feed_read">✓</button></div>`;
 
         const postUl = document.createElement('ul');
         if (!isExpanded) postUl.classList.add('hidden');
@@ -681,7 +681,7 @@ async function renderKeywordsView() {
     ruleSection.className = 'feed-section';
     const ruleTitle = document.createElement('h3');
     ruleTitle.className = 'feed-title';
-    ruleTitle.innerHTML = rule ? `Rule: IF <strong>${rule.field}</strong> ${rule.condition.replace('-', ' ')} <code>${rule.value}</code>` : `Matches for a deleted rule`;
+    ruleTitle.innerHTML = rule ? `Rule: IF <strong>${escapeHTML(rule.field)}</strong> ${escapeHTML(String(rule.condition || '').replace('-', ' '))} <code>${escapeHTML(rule.value)}</code>` : `Matches for a deleted rule`;
     ruleSection.appendChild(ruleTitle);
 
     posts.forEach(post => {
@@ -1763,8 +1763,9 @@ async function fetchFullArticleForReportLogic(el, url, feedId) {
                     console.error("Error sanitizing content:", e);
                 }
                 
-                el.innerHTML = `<hr style="border:0;border-top:1px solid var(--border-color);margin-bottom:15px;">${tempDiv.innerHTML}`;
-                updatePostFullContent(feedId, url, tempDiv.innerHTML);
+                const cleanArticleHtml = typeof sanitizeHtmlForInlining === 'function' ? sanitizeHtmlForInlining(tempDiv.innerHTML) : tempDiv.innerHTML;
+                el.innerHTML = `<hr style="border:0;border-top:1px solid var(--border-color);margin-bottom:15px;">${cleanArticleHtml}`;
+                updatePostFullContent(feedId, url, cleanArticleHtml);
                 el.dataset.loaded = 'true';
             } else {
                 restoreOriginalDescription(el, feedId, url);
@@ -1969,7 +1970,7 @@ function formatMarkdownToHtml(markdown) {
 
     function formatInline(text) {
         if (!text) return '';
-        let s = text;
+        let s = escapeHTML(text);
         // Bold: **text** or __text__
         s = s.replace(/\*\*([^\n]+?)\*\*/g, '<strong>$1</strong>');
         s = s.replace(/__([^\n]+?)__/g, '<strong>$1</strong>');
@@ -1979,7 +1980,12 @@ function formatMarkdownToHtml(markdown) {
         // Inline code: `code`
         s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
         // Links: [text](url)
-        s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+        s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label, rawHref) => {
+            const unescapedHref = rawHref.replace(/&amp;/g, '&').trim();
+            const safeHref = typeof sanitizeSafeUrl === 'function' ? sanitizeSafeUrl(unescapedHref, false) : (/^(https?:\/\/|mailto:)/i.test(unescapedHref) ? unescapedHref : '');
+            if (!safeHref) return label;
+            return `<a href="${escapeHTML(safeHref)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+        });
         return s;
     }
 

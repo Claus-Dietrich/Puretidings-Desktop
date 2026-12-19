@@ -11,8 +11,63 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 mod satellite_server;
 use satellite_server::{update_satellite_state, register_deep_link_protocol, get_satellite_status, prepare_satellite_extension, open_browser_extensions_page};
 
+const MAX_HTTP_TEXT_BYTES: usize = 20 * 1024 * 1024;
+const MAX_HTTP_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_LOCAL_TEXT_FILE_BYTES: u64 = 50 * 1024 * 1024;
+
+fn validate_http_url(raw: &str) -> Result<reqwest::Url, String> {
+    let trimmed = raw.trim();
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| "Invalid URL".to_string())?;
+    match parsed.scheme() {
+        "http" | "https" => Ok(parsed),
+        scheme => Err(format!("Disallowed URL scheme: {}", scheme)),
+    }
+}
+
+async fn read_bounded_bytes(mut res: reqwest::Response, max_bytes: usize) -> Result<Vec<u8>, String> {
+    if let Some(len) = res.content_length() {
+        if len > max_bytes as u64 {
+            return Err(format!("Response exceeds maximum allowed size ({} bytes)", max_bytes));
+        }
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|e| format!("Failed to read response body: {}", e))? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("Response exceeds maximum allowed size ({} bytes)", max_bytes));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+fn validate_safe_text_path(path: &str) -> Result<std::path::PathBuf, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Empty file path".to_string());
+    }
+    let p = std::path::PathBuf::from(trimmed);
+    for comp in p.components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err("Path traversal ('..') is not allowed".to_string());
+        }
+    }
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !matches!(ext.as_str(), "opml" | "xml" | "json" | "txt" | "md" | "html") {
+        return Err(format!("Disallowed file extension: .{}", ext));
+    }
+    Ok(p)
+}
+
 #[tauri::command]
 async fn fetch_url(url: String) -> Result<String, String> {
+    let parsed_url = validate_http_url(&url)?;
+    let url_str = parsed_url.as_str();
+
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(25))
         .redirect(reqwest::redirect::Policy::limited(10))
@@ -35,7 +90,7 @@ async fn fetch_url(url: String) -> Result<String, String> {
     );
 
     let res = client
-        .get(&url)
+        .get(url_str)
         .headers(headers.clone())
         .send()
         .await
@@ -43,12 +98,12 @@ async fn fetch_url(url: String) -> Result<String, String> {
 
     let status = res.status();
     if !status.is_success() {
-        if status.as_u16() == 404 && url.contains("youtube.com/feeds/videos.xml?channel_id=UC") {
-            let alt_url = url.replace("channel_id=UC", "playlist_id=UU");
+        if status.as_u16() == 404 && url_str.contains("youtube.com/feeds/videos.xml?channel_id=UC") {
+            let alt_url = url_str.replace("channel_id=UC", "playlist_id=UU");
             if let Ok(alt_res) = client.get(&alt_url).headers(headers).send().await {
                 if alt_res.status().is_success() {
-                    if let Ok(alt_body) = alt_res.text().await {
-                        return Ok(alt_body);
+                    if let Ok(alt_bytes) = read_bounded_bytes(alt_res, MAX_HTTP_TEXT_BYTES).await {
+                        return Ok(String::from_utf8_lossy(&alt_bytes).into_owned());
                     }
                 }
             }
@@ -56,19 +111,21 @@ async fn fetch_url(url: String) -> Result<String, String> {
         return Err(format!("HTTP Error {}", status));
     }
 
-    let body = res.text().await.map_err(|e| format!("Failed to read response body: {}", e))?;
-    Ok(body)
+    let bytes = read_bounded_bytes(res, MAX_HTTP_TEXT_BYTES).await?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 #[tauri::command]
 async fn post_url(url: String, body: String, user_agent: Option<String>) -> Result<String, String> {
+    let parsed_url = validate_http_url(&url)?;
+
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(25))
         .build()
         .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
 
     let mut req = client
-        .post(&url)
+        .post(parsed_url.as_str())
         .header("Content-Type", "application/json");
 
     if let Some(ua) = user_agent {
@@ -84,7 +141,8 @@ async fn post_url(url: String, body: String, user_agent: Option<String>) -> Resu
         .map_err(|e| format!("POST request failed: {}", e))?;
 
     let status = res.status();
-    let text = res.text().await.map_err(|e| format!("Failed to read response body: {}", e))?;
+    let bytes = read_bounded_bytes(res, MAX_HTTP_TEXT_BYTES).await?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
     if !status.is_success() {
         return Err(format!("HTTP Error {}: {}", status, text));
     }
@@ -108,29 +166,32 @@ static LAST_OPENED_BROWSER_URL: std::sync::Mutex<Option<(String, std::time::Inst
 
 #[tauri::command]
 fn open_browser(app: tauri::AppHandle, url: String) -> Result<(), String> {
+    let parsed_url = validate_http_url(&url)?;
+    let safe_url = parsed_url.as_str().to_string();
+
     if let Ok(mut last_guard) = LAST_OPENED_BROWSER_URL.lock() {
         let now = std::time::Instant::now();
         if let Some((ref last_url, ref last_time)) = *last_guard {
-            if last_url == &url && now.duration_since(*last_time).as_millis() < 1000 {
+            if last_url == &safe_url && now.duration_since(*last_time).as_millis() < 1000 {
                 return Ok(());
             }
         }
-        *last_guard = Some((url.clone(), now));
+        *last_guard = Some((safe_url.clone(), now));
     }
 
     use tauri_plugin_opener::OpenerExt;
-    if let Err(err) = app.opener().open_url(&url, None::<&str>) {
+    if let Err(err) = app.opener().open_url(&safe_url, None::<&str>) {
         #[cfg(target_os = "windows")]
         {
-            let escaped_url = url.replace('^', "^^").replace('&', "^&");
-            let _ = std::process::Command::new("cmd")
-                .args(["/C", "start", "", &escaped_url])
+            let _ = std::process::Command::new("rundll32")
+                .args(["url.dll,FileProtocolHandler", &safe_url])
+                .creation_flags(CREATE_NO_WINDOW)
                 .spawn();
         }
         #[cfg(target_os = "linux")]
         {
             let _ = std::process::Command::new("xdg-open")
-                .arg(&url)
+                .arg(&safe_url)
                 .spawn();
         }
         #[cfg(target_os = "android")]
@@ -147,24 +208,42 @@ fn open_browser(app: tauri::AppHandle, url: String) -> Result<(), String> {
 
 #[tauri::command]
 fn read_file_text(path: String) -> Result<String, String> {
-    std::fs::read_to_string(&path).map_err(|e| format!("Failed to read file: {}", e))
+    let safe_path = validate_safe_text_path(&path)?;
+    let meta = std::fs::metadata(&safe_path).map_err(|e| format!("Failed to inspect file: {}", e))?;
+    if !meta.is_file() {
+        return Err("Target path is not a regular file".to_string());
+    }
+    if meta.len() > MAX_LOCAL_TEXT_FILE_BYTES {
+        return Err("File exceeds maximum allowed size".to_string());
+    }
+    std::fs::read_to_string(&safe_path).map_err(|e| format!("Failed to read file: {}", e))
 }
 
 #[tauri::command]
 fn write_file_text(path: String, contents: String) -> Result<(), String> {
-    let p = std::path::Path::new(&path);
-    if let Some(parent) = p.parent() {
+    let safe_path = validate_safe_text_path(&path)?;
+    if let Some(parent) = safe_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create directories: {}", e))?;
         }
     }
-    std::fs::write(p, contents).map_err(|e| format!("Failed to write file: {}", e))
+    std::fs::write(&safe_path, contents).map_err(|e| format!("Failed to write file: {}", e))
 }
 
 #[tauri::command]
 fn save_download_file(app: tauri::AppHandle, filename: String, contents: String) -> Result<String, String> {
     use tauri::Manager;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+
+    if filename.contains('/') || filename.contains('\\') || filename.contains("..") {
+        return Err("Invalid download filename".to_string());
+    }
+    let safe_name = Path::new(&filename)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .ok_or_else(|| "Invalid download filename".to_string())?;
 
     let mut candidate_dirs: Vec<PathBuf> = Vec::new();
 
@@ -197,7 +276,7 @@ fn save_download_file(app: tauri::AppHandle, filename: String, contents: String)
         if !dir.exists() {
             let _ = std::fs::create_dir_all(&dir);
         }
-        let target_file = dir.join(&filename);
+        let target_file = dir.join(safe_name);
         match std::fs::write(&target_file, &contents) {
             Ok(_) => return Ok(target_file.to_string_lossy().to_string()),
             Err(e) => {
@@ -364,6 +443,8 @@ fn to_base64(data: &[u8]) -> String {
 
 #[tauri::command]
 async fn fetch_image_base64(url: String, referer: Option<String>) -> Result<String, String> {
+    let parsed_url = validate_http_url(&url)?;
+
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::limited(10))
@@ -377,7 +458,7 @@ async fn fetch_image_base64(url: String, referer: Option<String>) -> Result<Stri
     );
     headers.insert(
         ACCEPT,
-        HeaderValue::from_static("image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"),
+        HeaderValue::from_static("image/avif,image/webp,image/apng,image/*,*/*;q=0.8"),
     );
     if let Some(ref_str) = referer {
         if let Ok(ref_val) = HeaderValue::from_str(&ref_str) {
@@ -386,7 +467,7 @@ async fn fetch_image_base64(url: String, referer: Option<String>) -> Result<Stri
     }
 
     let res = client
-        .get(&url)
+        .get(parsed_url.as_str())
         .headers(headers)
         .send()
         .await
@@ -397,17 +478,26 @@ async fn fetch_image_base64(url: String, referer: Option<String>) -> Result<Stri
         return Err(format!("HTTP Error {}", status));
     }
 
-    let mime = res
+    let raw_mime = res
         .headers()
         .get(CONTENT_TYPE)
         .and_then(|val| val.to_str().ok())
+        .unwrap_or("image/jpeg");
+    let clean_mime = raw_mime
+        .split(';')
+        .next()
         .unwrap_or("image/jpeg")
-        .to_string();
+        .trim()
+        .to_ascii_lowercase();
+    let safe_mime = match clean_mime.as_str() {
+        "image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp" | "image/avif" | "image/bmp" | "image/x-icon" | "image/vnd.microsoft.icon" => clean_mime,
+        _ => return Err(format!("Unsupported or unsafe image MIME type: {}", clean_mime)),
+    };
 
-    let bytes = res.bytes().await.map_err(|e| format!("Failed to read image bytes: {}", e))?;
+    let bytes = read_bounded_bytes(res, MAX_HTTP_IMAGE_BYTES).await?;
     let b64 = to_base64(&bytes);
 
-    Ok(format!("data:{};base64,{}", mime, b64))
+    Ok(format!("data:{};base64,{}", safe_mime, b64))
 }
 
 #[tauri::command]
@@ -1345,7 +1435,7 @@ async fn webdav_put_sync_file(url: String, username: String, password: String, r
 
         if status.is_redirection() {
             if let Some(loc) = res.headers().get(reqwest::header::LOCATION).and_then(|l| l.to_str().ok()) {
-                current_url = if loc.starts_with("http://") || loc.starts_with("https://") {
+                let next_url = if loc.starts_with("http://") || loc.starts_with("https://") {
                     loc.to_string()
                 } else if loc.starts_with('/') {
                     let origin = if let Ok(parsed) = reqwest::Url::parse(&current_url) {
@@ -1357,6 +1447,14 @@ async fn webdav_put_sync_file(url: String, username: String, password: String, r
                 } else {
                     format!("{}/{}", trimmed_endpoint, loc)
                 };
+                if let (Ok(prev_parsed), Ok(next_parsed)) = (reqwest::Url::parse(&current_url), reqwest::Url::parse(&next_url)) {
+                    let same_host = prev_parsed.host_str() == next_parsed.host_str() && prev_parsed.port_or_known_default() == next_parsed.port_or_known_default();
+                    let downgraded = prev_parsed.scheme() == "https" && next_parsed.scheme() != "https";
+                    if !same_host || downgraded {
+                        return Err("Blocked unsafe cross-host or HTTPS-downgrade WebDAV redirect.".to_string());
+                    }
+                }
+                current_url = next_url;
                 continue;
             }
         }

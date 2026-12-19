@@ -2,12 +2,15 @@
 
 #[cfg(not(target_os = "android"))]
 mod desktop_impl {
+    use std::io::Read;
     use std::sync::atomic::{AtomicUsize, AtomicI64, AtomicBool, Ordering};
     use std::sync::RwLock;
     use std::thread;
     use tauri::{AppHandle, Manager, Emitter};
     use tiny_http::{Server, Response, Header, Method, StatusCode};
     use serde_json::Value;
+
+    const MAX_SATELLITE_BODY_BYTES: u64 = 1024 * 1024;
 
     #[cfg(target_os = "windows")]
     use std::os::windows::process::CommandExt;
@@ -269,7 +272,7 @@ mod desktop_impl {
         }
 
         if !target_dir.join("manifest.json").exists() {
-            return Err("Manifest-Datei konnte in den Installationsdateien nicht gefunden werden.".to_string());
+            return Err("Manifest file could not be found in the installation files.".to_string());
         }
 
         // Open target folder in OS file manager (Explorer on Windows, xdg-open on Linux)
@@ -341,13 +344,99 @@ mod desktop_impl {
         Ok(())
     }
 
-    fn build_cors_headers() -> Vec<Header> {
-        vec![
-            Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..]).unwrap(),
+    fn is_allowed_host(request: &tiny_http::Request) -> bool {
+        for h in request.headers() {
+            if h.field.equiv("Host") {
+                let host = h.value.as_str().trim().to_ascii_lowercase();
+                return host == "127.0.0.1:41789"
+                    || host == "localhost:41789"
+                    || host == "127.0.0.1"
+                    || host == "localhost";
+            }
+        }
+        true
+    }
+
+    fn is_trusted_origin(origin: &str) -> bool {
+        let lower = origin.trim().to_ascii_lowercase();
+        lower.starts_with("chrome-extension://")
+            || lower.starts_with("moz-extension://")
+            || lower == "tauri://localhost"
+            || lower == "http://tauri.localhost"
+            || lower == "https://tauri.localhost"
+            || lower == "http://127.0.0.1:41789"
+            || lower == "http://localhost:41789"
+    }
+
+    fn validate_origin(request: &tiny_http::Request) -> Result<Option<String>, ()> {
+        for h in request.headers() {
+            if h.field.equiv("Origin") {
+                let orig = h.value.as_str().trim();
+                if is_trusted_origin(orig) {
+                    return Ok(Some(orig.to_string()));
+                }
+                return Err(());
+            }
+        }
+        Ok(None)
+    }
+
+    fn has_satellite_client_auth(request: &tiny_http::Request, trusted_origin: Option<&str>) -> bool {
+        if trusted_origin.is_some() {
+            return true;
+        }
+        for h in request.headers() {
+            if h.field.equiv("X-PureTidings-Satellite") || h.field.equiv("x-satellite-token") {
+                return !h.value.as_str().trim().is_empty();
+            }
+        }
+        false
+    }
+
+    fn build_cors_headers(allowed_origin: Option<&str>) -> Vec<Header> {
+        let mut headers = vec![
             Header::from_bytes(&b"Access-Control-Allow-Methods"[..], &b"GET, POST, OPTIONS"[..]).unwrap(),
-            Header::from_bytes(&b"Access-Control-Allow-Headers"[..], &b"Content-Type, Authorization, x-satellite-token"[..]).unwrap(),
+            Header::from_bytes(&b"Access-Control-Allow-Headers"[..], &b"Content-Type, Authorization, x-satellite-token, X-PureTidings-Satellite"[..]).unwrap(),
+            Header::from_bytes(&b"Vary"[..], &b"Origin"[..]).unwrap(),
             Header::from_bytes(&b"Content-Type"[..], &b"application/json; charset=utf-8"[..]).unwrap(),
-        ]
+        ];
+        if let Some(origin) = allowed_origin {
+            if let Ok(h) = Header::from_bytes(&b"Access-Control-Allow-Origin"[..], origin.as_bytes()) {
+                headers.push(h);
+            }
+        }
+        headers
+    }
+
+    fn read_bounded_json_body(request: &mut tiny_http::Request) -> Result<String, (u16, &'static str)> {
+        let mut buf = Vec::new();
+        if request
+            .as_reader()
+            .take(MAX_SATELLITE_BODY_BYTES + 1)
+            .read_to_end(&mut buf)
+            .is_err()
+        {
+            return Err((400, "Failed to read request body"));
+        }
+        if (buf.len() as u64) > MAX_SATELLITE_BODY_BYTES {
+            return Err((413, "Payload Too Large"));
+        }
+        let body_str = String::from_utf8(buf).map_err(|_| (400, "Invalid UTF-8 body"))?;
+        let trimmed = body_str.trim();
+        if trimmed.is_empty() {
+            return Ok("{}".to_string());
+        }
+        serde_json::from_str::<Value>(trimmed).map_err(|_| (400, "Invalid JSON payload"))?;
+        Ok(body_str)
+    }
+
+    fn send_json_error(request: tiny_http::Request, status: u16, msg: &str, allowed_origin: Option<&str>) {
+        let mut resp = Response::from_string(serde_json::json!({ "error": msg }).to_string())
+            .with_status_code(StatusCode(status));
+        for h in build_cors_headers(allowed_origin) {
+            resp.add_header(h);
+        }
+        let _ = request.respond(resp);
     }
 
     fn focus_desktop_window(app: &AppHandle) {
@@ -372,20 +461,38 @@ mod desktop_impl {
             };
 
             for mut request in server.incoming_requests() {
+                if !is_allowed_host(&request) {
+                    send_json_error(request, 403, "Forbidden Host", None);
+                    continue;
+                }
+
                 let url_path = request.url().to_string();
                 let method = request.method().clone();
+                let path = url_path.split('?').next().unwrap_or(&url_path);
+
+                let allowed_origin = match validate_origin(&request) {
+                    Ok(orig) => orig,
+                    Err(_) => {
+                        send_json_error(request, 403, "Forbidden Origin", None);
+                        continue;
+                    }
+                };
 
                 // Handle CORS Preflight
                 if method == Method::Options {
                     let mut resp = Response::empty(StatusCode(200));
-                    for h in build_cors_headers() {
+                    for h in build_cors_headers(allowed_origin.as_deref()) {
                         resp.add_header(h);
                     }
                     let _ = request.respond(resp);
                     continue;
                 }
 
-                let path = url_path.split('?').next().unwrap_or(&url_path);
+                // Require trusted extension/app Origin or explicit client header on all API endpoints
+                if path.starts_with("/api/") && !has_satellite_client_auth(&request, allowed_origin.as_deref()) {
+                    send_json_error(request, 403, "Unauthorized Satellite client", allowed_origin.as_deref());
+                    continue;
+                }
 
                 match (method, path) {
                     (Method::Get, "/youtube-embed") => {
@@ -434,7 +541,7 @@ mod desktop_impl {
     window.addEventListener('message', function(event) {{
       var iframe = document.getElementById('yt-player');
       if (iframe && iframe.contentWindow && event.data) {{
-        iframe.contentWindow.postMessage(event.data, '*');
+        iframe.contentWindow.postMessage(event.data, 'https://www.youtube-nocookie.com');
       }}
     }});
   </script>
@@ -445,8 +552,7 @@ mod desktop_impl {
 
                         let mut resp = Response::from_string(html);
                         resp.add_header(Header::from_bytes(&b"Content-Type"[..], &b"text/html; charset=utf-8"[..]).unwrap());
-                        resp.add_header(Header::from_bytes(&b"Access-Control-Allow-Origin"[..], &b"*"[..]).unwrap());
-                        resp.add_header(Header::from_bytes(&b"X-Frame-Options"[..], &b"ALLOWALL"[..]).unwrap());
+                        resp.add_header(Header::from_bytes(&b"Content-Security-Policy"[..], &b"frame-ancestors tauri://localhost http://tauri.localhost https://tauri.localhost http://127.0.0.1:* http://localhost:*"[..]).unwrap());
                         let _ = request.respond(resp);
                     }
 
@@ -469,7 +575,7 @@ mod desktop_impl {
                         }).to_string();
 
                         let mut resp = Response::from_string(body);
-                        for h in build_cors_headers() {
+                        for h in build_cors_headers(allowed_origin.as_deref()) {
                             resp.add_header(h);
                         }
                         let _ = request.respond(resp);
@@ -497,17 +603,22 @@ mod desktop_impl {
                         });
 
                         let mut resp = Response::from_string(body);
-                        for h in build_cors_headers() {
+                        for h in build_cors_headers(allowed_origin.as_deref()) {
                             resp.add_header(h);
                         }
                         let _ = request.respond(resp);
                     }
 
                     (Method::Post, "/api/mark-read") => {
-                        let mut body_str = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body_str);
+                        let body_str = match read_bounded_json_body(&mut request) {
+                            Ok(b) => b,
+                            Err((code, msg)) => {
+                                send_json_error(request, code, msg, allowed_origin.as_deref());
+                                continue;
+                            }
+                        };
 
-                        let _ = app.emit("satellite_mark_read", body_str.clone());
+                        let _ = app.emit("satellite_mark_read", body_str);
 
                         let unread = SATELLITE_TOTAL_UNREAD.load(Ordering::Relaxed);
                         let resp_body = serde_json::json!({
@@ -516,83 +627,113 @@ mod desktop_impl {
                         }).to_string();
 
                         let mut resp = Response::from_string(resp_body);
-                        for h in build_cors_headers() {
+                        for h in build_cors_headers(allowed_origin.as_deref()) {
                             resp.add_header(h);
                         }
                         let _ = request.respond(resp);
                     }
 
                     (Method::Post, "/api/toggle-favorite") => {
-                        let mut body_str = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body_str);
+                        let body_str = match read_bounded_json_body(&mut request) {
+                            Ok(b) => b,
+                            Err((code, msg)) => {
+                                send_json_error(request, code, msg, allowed_origin.as_deref());
+                                continue;
+                            }
+                        };
 
                         let _ = app.emit("satellite_toggle_favorite", body_str);
 
                         let mut resp = Response::from_string(serde_json::json!({ "success": true }).to_string());
-                        for h in build_cors_headers() {
+                        for h in build_cors_headers(allowed_origin.as_deref()) {
                             resp.add_header(h);
                         }
                         let _ = request.respond(resp);
                     }
 
                     (Method::Post, "/api/toggle-summary") => {
-                        let mut body_str = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body_str);
+                        let body_str = match read_bounded_json_body(&mut request) {
+                            Ok(b) => b,
+                            Err((code, msg)) => {
+                                send_json_error(request, code, msg, allowed_origin.as_deref());
+                                continue;
+                            }
+                        };
 
                         let _ = app.emit("satellite_toggle_summary", body_str);
 
                         let mut resp = Response::from_string(serde_json::json!({ "success": true }).to_string());
-                        for h in build_cors_headers() {
+                        for h in build_cors_headers(allowed_origin.as_deref()) {
                             resp.add_header(h);
                         }
                         let _ = request.respond(resp);
                     }
 
                     (Method::Post, "/api/open-article") => {
-                        let mut body_str = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body_str);
+                        let body_str = match read_bounded_json_body(&mut request) {
+                            Ok(b) => b,
+                            Err((code, msg)) => {
+                                send_json_error(request, code, msg, allowed_origin.as_deref());
+                                continue;
+                            }
+                        };
 
                         focus_desktop_window(&app);
                         let _ = app.emit("satellite_open_article", body_str);
 
                         let mut resp = Response::from_string(serde_json::json!({ "success": true }).to_string());
-                        for h in build_cors_headers() {
+                        for h in build_cors_headers(allowed_origin.as_deref()) {
                             resp.add_header(h);
                         }
                         let _ = request.respond(resp);
                     }
 
                     (Method::Post, "/api/summarize-url") => {
-                        let mut body_str = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body_str);
+                        let body_str = match read_bounded_json_body(&mut request) {
+                            Ok(b) => b,
+                            Err((code, msg)) => {
+                                send_json_error(request, code, msg, allowed_origin.as_deref());
+                                continue;
+                            }
+                        };
 
                         focus_desktop_window(&app);
                         let _ = app.emit("satellite_summarize_url", body_str);
 
                         let mut resp = Response::from_string(serde_json::json!({ "success": true }).to_string());
-                        for h in build_cors_headers() {
+                        for h in build_cors_headers(allowed_origin.as_deref()) {
                             resp.add_header(h);
                         }
                         let _ = request.respond(resp);
                     }
 
                     (Method::Post, "/api/open-feed") => {
-                        let mut body_str = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body_str);
+                        let body_str = match read_bounded_json_body(&mut request) {
+                            Ok(b) => b,
+                            Err((code, msg)) => {
+                                send_json_error(request, code, msg, allowed_origin.as_deref());
+                                continue;
+                            }
+                        };
 
                         focus_desktop_window(&app);
                         let _ = app.emit("satellite_open_feed", body_str);
 
                         let mut resp = Response::from_string(serde_json::json!({ "success": true }).to_string());
-                        for h in build_cors_headers() {
+                        for h in build_cors_headers(allowed_origin.as_deref()) {
                             resp.add_header(h);
                         }
                         let _ = request.respond(resp);
                     }
 
                     (Method::Post, "/api/refresh") => {
-                        let mut body_str = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body_str);
+                        let body_str = match read_bounded_json_body(&mut request) {
+                            Ok(b) => b,
+                            Err((code, msg)) => {
+                                send_json_error(request, code, msg, allowed_origin.as_deref());
+                                continue;
+                            }
+                        };
 
                         let _ = app.emit("satellite_refresh", body_str);
 
@@ -603,34 +744,44 @@ mod desktop_impl {
                         }).to_string();
 
                         let mut resp = Response::from_string(resp_body);
-                        for h in build_cors_headers() {
+                        for h in build_cors_headers(allowed_origin.as_deref()) {
                             resp.add_header(h);
                         }
                         let _ = request.respond(resp);
                     }
 
                     (Method::Post, "/api/add-feed") => {
-                        let mut body_str = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body_str);
+                        let body_str = match read_bounded_json_body(&mut request) {
+                            Ok(b) => b,
+                            Err((code, msg)) => {
+                                send_json_error(request, code, msg, allowed_origin.as_deref());
+                                continue;
+                            }
+                        };
 
                         let _ = app.emit("satellite_add_feed", body_str);
 
                         let mut resp = Response::from_string(serde_json::json!({ "success": true }).to_string());
-                        for h in build_cors_headers() {
+                        for h in build_cors_headers(allowed_origin.as_deref()) {
                             resp.add_header(h);
                         }
                         let _ = request.respond(resp);
                     }
 
                     (Method::Post, "/api/open-view") => {
-                        let mut body_str = String::new();
-                        let _ = request.as_reader().read_to_string(&mut body_str);
+                        let body_str = match read_bounded_json_body(&mut request) {
+                            Ok(b) => b,
+                            Err((code, msg)) => {
+                                send_json_error(request, code, msg, allowed_origin.as_deref());
+                                continue;
+                            }
+                        };
 
                         focus_desktop_window(&app);
                         let _ = app.emit("satellite_open_view", body_str);
 
                         let mut resp = Response::from_string(serde_json::json!({ "success": true }).to_string());
-                        for h in build_cors_headers() {
+                        for h in build_cors_headers(allowed_origin.as_deref()) {
                             resp.add_header(h);
                         }
                         let _ = request.respond(resp);
@@ -641,19 +792,14 @@ mod desktop_impl {
                         let _ = app.emit("satellite_open_settings", ());
 
                         let mut resp = Response::from_string(serde_json::json!({ "success": true }).to_string());
-                        for h in build_cors_headers() {
+                        for h in build_cors_headers(allowed_origin.as_deref()) {
                             resp.add_header(h);
                         }
                         let _ = request.respond(resp);
                     }
 
                     _ => {
-                        let mut resp = Response::from_string(serde_json::json!({ "error": "Not Found" }).to_string());
-                        resp = resp.with_status_code(StatusCode(404));
-                        for h in build_cors_headers() {
-                            resp.add_header(h);
-                        }
-                        let _ = request.respond(resp);
+                        send_json_error(request, 404, "Not Found", allowed_origin.as_deref());
                     }
                 }
             }

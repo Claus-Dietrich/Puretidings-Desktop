@@ -512,7 +512,8 @@
     }
 
     function syncSatelliteStateToRust() {
-        if (typeof tauriInvoke !== 'function') return;
+        const isAndroid = document.documentElement.classList.contains('is-android') || /Android/i.test(navigator.userAgent);
+        if (isAndroid || typeof tauriInvoke !== 'function') return;
         try {
             const totalUnread = calculateTotalUnreadCount();
             const snapshot = {
@@ -523,9 +524,7 @@
                 summaryLinks: memLocal.summaryLinks || [],
                 unreadCounts: memLocal.unreadCounts || {},
                 rules: memSync.rules || [],
-                geminiApiKey: memSync.geminiApiKey || '',
-                customAiPrompt: memSync.customAiPrompt || '',
-                youtubeAiPrompt: memSync.youtubeAiPrompt || '',
+                hasGeminiApiKey: !!(memSync.geminiApiKey && memSync.geminiApiKey.trim()),
                 darkMode: memSync.darkMode !== false,
                 totalUnread: totalUnread,
                 isRefreshing: !!window.isRefreshingAllFeeds,
@@ -1212,15 +1211,17 @@
                             date = new Date(Date.now() - (i * 3600000 * 6)).toISOString();
                         }
 
+                        const cleanTitle = title.replace(/<[^>]+>/g, '').trim();
+                        const safeThumb = typeof sanitizeSafeUrl === 'function' ? sanitizeSafeUrl(thumbnail, false) : thumbnail;
                         posts.push({
                             feedId: feed.id,
                             feedName: feed.name || channelTitle,
-                            title: title.replace(/<[^>]+>/g, '').trim(),
+                            title: cleanTitle,
                             link: videoLink,
                             date,
-                            description: `<p><a href="${videoLink}"><img src="${thumbnail}" alt="${title}"></a></p><p>${title}</p>`,
+                            description: `<p><a href="${escapeHTML(videoLink)}"><img src="${escapeHTML(safeThumb)}" alt="${escapeHTML(cleanTitle)}"></a></p><p>${escapeHTML(cleanTitle)}</p>`,
                             author: channelTitle,
-                            featuredImage: thumbnail
+                            featuredImage: safeThumb
                         });
                     }
                 }
@@ -4388,7 +4389,7 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
             li.style.cssText = 'display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; border-bottom: 1px solid var(--border-color); font-size: 13px;';
             li.innerHTML = `
                 <div>
-                    <strong>IF</strong> ${rule.field} <strong>${rule.condition}</strong> "<em>${escapeHtml(rule.value)}</em>" &rarr; <span style="font-weight: bold; color: var(--link-color);">${rule.action}</span>
+                    <strong>IF</strong> ${escapeHtml(rule.field)} <strong>${escapeHtml(rule.condition)}</strong> "<em>${escapeHtml(rule.value)}</em>" &rarr; <span style="font-weight: bold; color: var(--link-color);">${escapeHtml(rule.action)}</span>
                 </div>
                 <button type="button" class="delete-btn rule-del-btn" data-idx="${idx}" style="padding: 2px 8px; font-size: 12px;">Delete</button>
             `;
@@ -4727,32 +4728,34 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
                         ? folders.filter(f => f.id !== node.id && !isDescendant(node, f.id))
                         : folders;
 
+                    const safeNodeId = escapeHTML(String(node.id));
                     li.innerHTML = `
                         <div style="display: flex; flex-direction: column; gap: 8px; padding: 6px 0; width: 100%;">
                             <div>
                                 <label style="font-size: 11px; font-weight: bold; color: var(--text-color-darker); display: block; margin-bottom: 2px;">Title / Name:</label>
-                                <input type="text" id="edit-node-name-${node.id}" value="${escapeHTML(node.name)}" style="width: 100%; padding: 6px; box-sizing: border-box; border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-color); color: var(--text-color);">
+                                <input type="text" id="edit-node-name-${safeNodeId}" value="${escapeHTML(node.name)}" style="width: 100%; padding: 6px; box-sizing: border-box; border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-color); color: var(--text-color);">
                             </div>
                             ${!isFolder ? `
                             <div>
                                 <label style="font-size: 11px; font-weight: bold; color: var(--text-color-darker); display: block; margin-bottom: 2px;">Feed URL:</label>
-                                <input type="text" id="edit-node-url-${node.id}" value="${escapeHTML(node.url || '')}" style="width: 100%; padding: 6px; box-sizing: border-box; border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-color); color: var(--text-color);">
+                                <input type="text" id="edit-node-url-${safeNodeId}" value="${escapeHTML(node.url || '')}" style="width: 100%; padding: 6px; box-sizing: border-box; border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-color); color: var(--text-color);">
                             </div>
                             ` : ''}
                             <div>
                                 <label style="font-size: 11px; font-weight: bold; color: var(--text-color-darker); display: block; margin-bottom: 2px;">Parent Folder:</label>
-                                <select id="edit-node-folder-${node.id}" style="width: 100%; padding: 6px; box-sizing: border-box; border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-color); color: var(--text-color);">
+                                <select id="edit-node-folder-${safeNodeId}" style="width: 100%; padding: 6px; box-sizing: border-box; border: 1px solid var(--border-color); border-radius: 4px; background: var(--bg-color); color: var(--text-color);">
                                     <option value="">Root (No Folder)</option>
-                                    ${validParentFolders.map(f => `<option value="${f.id}" ${parentId === f.id ? 'selected' : ''}>${escapeHTML(f.name)}</option>`).join('')}
+                                    ${validParentFolders.map(f => `<option value="${escapeHTML(String(f.id))}" ${parentId === f.id ? 'selected' : ''}>${escapeHTML(f.name)}</option>`).join('')}
                                 </select>
                             </div>
                             <div style="display: flex; gap: 8px; justify-content: flex-end; margin-top: 4px;">
                                 <button type="button" class="btn-cancel-node-edit secondary-btn" style="padding: 4px 14px;">Cancel</button>
-                                <button type="button" class="btn-save-node-edit" data-id="${node.id}" style="padding: 4px 16px; background: #28a745; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold;">Save</button>
+                                <button type="button" class="btn-save-node-edit" data-id="${safeNodeId}" style="padding: 4px 16px; background: #28a745; color: white; border: none; border-radius: 4px; cursor: pointer; font-weight: bold;">Save</button>
                             </div>
                         </div>
                     `;
                 } else if (isFolder) {
+                    const safeNodeId = escapeHTML(String(node.id));
                     li.classList.add('folder-item-row');
                     li.innerHTML = `
                         <div class="drag-handle"></div>
@@ -4763,14 +4766,15 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
                             </div>
                         </div>
                         <div class="folder-actions feed-actions">
-                            <button type="button" class="move-btn move-up-btn" data-id="${node.id}" title="${window.i18n ? window.i18n.t('tooltip_move_up') : 'Move up'}" data-i18n-title="tooltip_move_up" ${isFirst ? 'disabled style="opacity:0.3; cursor:not-allowed;"' : ''}>▲</button>
-                            <button type="button" class="move-btn move-down-btn" data-id="${node.id}" title="${window.i18n ? window.i18n.t('tooltip_move_down') : 'Move down'}" data-i18n-title="tooltip_move_down" ${isLast ? 'disabled style="opacity:0.3; cursor:not-allowed;"' : ''}>▼</button>
-                            <button type="button" class="edit-btn" data-id="${node.id}">Edit</button>
-                            <button type="button" class="delete-btn" data-id="${node.id}">Delete</button>
+                            <button type="button" class="move-btn move-up-btn" data-id="${safeNodeId}" title="${escapeHTML(window.i18n ? window.i18n.t('tooltip_move_up') : 'Move up')}" data-i18n-title="tooltip_move_up" ${isFirst ? 'disabled style="opacity:0.3; cursor:not-allowed;"' : ''}>▲</button>
+                            <button type="button" class="move-btn move-down-btn" data-id="${safeNodeId}" title="${escapeHTML(window.i18n ? window.i18n.t('tooltip_move_down') : 'Move down')}" data-i18n-title="tooltip_move_down" ${isLast ? 'disabled style="opacity:0.3; cursor:not-allowed;"' : ''}>▼</button>
+                            <button type="button" class="edit-btn" data-id="${safeNodeId}">Edit</button>
+                            <button type="button" class="delete-btn" data-id="${safeNodeId}">Delete</button>
                         </div>
                     `;
                 } else {
-                    const faviconUrl = typeof getFaviconUrl === 'function' ? getFaviconUrl(node.url) : '128.png';
+                    const safeNodeId = escapeHTML(String(node.id));
+                    const faviconUrl = escapeHTML(typeof getFaviconUrl === 'function' ? getFaviconUrl(node.url) : '128.png');
                     li.innerHTML = `
                         <div class="drag-handle"></div>
                         <div class="feed-info">
@@ -4781,10 +4785,10 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
                             </div>
                         </div>
                         <div class="feed-actions">
-                            <button type="button" class="move-btn move-up-btn" data-id="${node.id}" title="${window.i18n ? window.i18n.t('tooltip_move_up') : 'Move up'}" data-i18n-title="tooltip_move_up" ${isFirst ? 'disabled style="opacity:0.3; cursor:not-allowed;"' : ''}>▲</button>
-                            <button type="button" class="move-btn move-down-btn" data-id="${node.id}" title="${window.i18n ? window.i18n.t('tooltip_move_down') : 'Move down'}" data-i18n-title="tooltip_move_down" ${isLast ? 'disabled style="opacity:0.3; cursor:not-allowed;"' : ''}>▼</button>
-                            <button type="button" class="edit-btn" data-id="${node.id}">Edit</button>
-                            <button type="button" class="delete-btn" data-id="${node.id}">Delete</button>
+                            <button type="button" class="move-btn move-up-btn" data-id="${safeNodeId}" title="${escapeHTML(window.i18n ? window.i18n.t('tooltip_move_up') : 'Move up')}" data-i18n-title="tooltip_move_up" ${isFirst ? 'disabled style="opacity:0.3; cursor:not-allowed;"' : ''}>▲</button>
+                            <button type="button" class="move-btn move-down-btn" data-id="${safeNodeId}" title="${escapeHTML(window.i18n ? window.i18n.t('tooltip_move_down') : 'Move down')}" data-i18n-title="tooltip_move_down" ${isLast ? 'disabled style="opacity:0.3; cursor:not-allowed;"' : ''}>▼</button>
+                            <button type="button" class="edit-btn" data-id="${safeNodeId}">Edit</button>
+                            <button type="button" class="delete-btn" data-id="${safeNodeId}">Delete</button>
                         </div>
                     `;
                 }
@@ -5326,13 +5330,18 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
 
         function formatInline(text) {
             if (!text) return '';
-            let s = text;
+            let s = escapeHTML(text);
             s = s.replace(/\*\*([^\n]+?)\*\*/g, '<strong>$1</strong>');
             s = s.replace(/__([^\n]+?)__/g, '<strong>$1</strong>');
             s = s.replace(/(?<=^|\s)\*([^\n*]+?)\*(?=\s|$|[.,!?])/g, '<em>$1</em>');
             s = s.replace(/(?<=^|\s)_([^\n_]+?)_(?=\s|$|[.,!?])/g, '<em>$1</em>');
             s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-            s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+            s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, (_m, label, rawHref) => {
+                const unescapedHref = rawHref.replace(/&amp;/g, '&').trim();
+                const safeHref = typeof sanitizeSafeUrl === 'function' ? sanitizeSafeUrl(unescapedHref, false) : (/^(https?:\/\/|mailto:)/i.test(unescapedHref) ? unescapedHref : '');
+                if (!safeHref) return label;
+                return `<a href="${escapeHTML(safeHref)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+            });
             return s;
         }
 
@@ -6274,13 +6283,15 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
                 if (themeBtn) themeBtn.style.display = 'none';
                 bodyEl.classList.remove('email-mode');
 
+                const sanitizeReaderHtml = (raw) => typeof sanitizeHtmlForInlining === 'function' ? sanitizeHtmlForInlining(raw) : raw;
+
                 if (data.fullContentHtmlText) {
-                    bodyEl.innerHTML = data.fullContentHtmlText;
+                    bodyEl.innerHTML = sanitizeReaderHtml(data.fullContentHtmlText);
                     prepareReaderMedia(bodyEl, data.url);
                     if (loadingEl) loadingEl.classList.add('hidden');
                     if (contentEl) contentEl.classList.remove('hidden');
                 } else if (data.description && (data.description.includes('🤖') || data.description.includes('<h3>'))) {
-                    bodyEl.innerHTML = formatContentIfPlain(data.description, currentReaderVideoId);
+                    bodyEl.innerHTML = sanitizeReaderHtml(formatContentIfPlain(data.description, currentReaderVideoId));
                     prepareReaderMedia(bodyEl, data.url);
                     if (loadingEl) loadingEl.classList.add('hidden');
                     if (contentEl) contentEl.classList.remove('hidden');
@@ -6303,17 +6314,17 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
                         preprocessDOM(doc, data.url);
                         const reader = new Readability(doc);
                         const article = reader.parse();
-                        bodyEl.innerHTML = article ? article.content : (formatContentIfPlain(data.description, currentReaderVideoId) || '<p>Could not extract full text.</p>');
+                        bodyEl.innerHTML = sanitizeReaderHtml(article ? article.content : (formatContentIfPlain(data.description, currentReaderVideoId) || '<p>Could not extract full text.</p>'));
                         prepareReaderMedia(bodyEl, data.url);
                     } catch (e) {
-                        bodyEl.innerHTML = formatContentIfPlain(data.description, currentReaderVideoId) || '<p>Failed to load full article content.</p>';
+                        bodyEl.innerHTML = sanitizeReaderHtml(formatContentIfPlain(data.description, currentReaderVideoId) || '<p>Failed to load full article content.</p>');
                         prepareReaderMedia(bodyEl, data.url);
                     } finally {
                         if (loadingEl) loadingEl.classList.add('hidden');
                         if (contentEl) contentEl.classList.remove('hidden');
                     }
                 } else {
-                    bodyEl.innerHTML = formatContentIfPlain(data.description, currentReaderVideoId) || '';
+                    bodyEl.innerHTML = sanitizeReaderHtml(formatContentIfPlain(data.description, currentReaderVideoId) || '');
                     prepareReaderMedia(bodyEl, data.url);
                     if (loadingEl) loadingEl.classList.add('hidden');
                     if (contentEl) contentEl.classList.remove('hidden');
@@ -10035,7 +10046,7 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
                     const actionLabel = options.forcePull
                         ? ((typeof i18n !== 'undefined' && i18n.t('settings_webdav_pull_btn')) || 'Restored from Cloud')
                         : ((typeof i18n !== 'undefined' && i18n.t('settings_webdav_sync_success')) || 'Synchronized successfully');
-                    statusBox.innerHTML = `<strong>${actionLabel} (${timeStr})</strong><br><span style="font-size: 11px; opacity: 0.9;">• File: ${remotePath}<br>• Current: ${feedCount} Feeds, ${folderCount} Folders${newFeedsNotice}</span>`;
+                    statusBox.innerHTML = `<strong>${escapeHTML(actionLabel)} (${escapeHTML(timeStr)})</strong><br><span style="font-size: 11px; opacity: 0.9;">• File: ${escapeHTML(remotePath)}<br>• Current: ${feedCount} Feeds, ${folderCount} Folders${newFeedsNotice}</span>`;
                     setTimeout(() => {
                         if (statusBox && statusBox.innerHTML.includes('✓')) statusBox.style.display = 'none';
                     }, 8000);
@@ -10053,7 +10064,7 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
                     statusBox.style.background = 'rgba(220, 53, 69, 0.15)';
                     statusBox.style.color = '#dc3545';
                     const prefix = typeof i18n !== 'undefined' ? i18n.t('settings_webdav_failed') : '✗ Sync failed: ';
-                    statusBox.innerHTML = `<strong>${prefix}</strong><br><span style="font-size: 11px;">${err.message || err}</span>`;
+                    statusBox.innerHTML = `<strong>${escapeHTML(prefix)}</strong><br><span style="font-size: 11px;">${escapeHTML(err.message || String(err))}</span>`;
                 }
                 if (options.manual) {
                     showInAppToast('Sync Error', `Failed to sync with Nextcloud: ${err.message || err}`);
@@ -10231,49 +10242,8 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
         // ==========================================
         // 17. Browser Satellite Bridge & Event Sync
         // ==========================================
-        // calculateTotalUnreadCount is defined above with exact active feed & post counting
-
-        function syncSatelliteStateToRust() {
-            const isAndroid = document.documentElement.classList.contains('is-android') || /Android/i.test(navigator.userAgent);
-            if (isAndroid || typeof tauriInvoke !== 'function') return;
-            try {
-                const totalUnread = calculateTotalUnreadCount();
-                const snapshot = {
-                    feedTree: memLocal.feedTree || [],
-                    allPosts: sanitizePostsForSatellite(memLocal.allPosts || {}),
-                    readLinks: memLocal.readLinks || [],
-                    favoritedLinks: memLocal.favoritedLinks || [],
-                    summaryLinks: memLocal.summaryLinks || [],
-                    unreadCounts: memLocal.unreadCounts || {},
-                    rules: memSync.rules || [],
-                    geminiApiKey: memSync.geminiApiKey || '',
-                    customAiPrompt: memSync.customAiPrompt || '',
-                    youtubeAiPrompt: memSync.youtubeAiPrompt || '',
-                    darkMode: memSync.darkMode !== false,
-                    totalUnread: totalUnread,
-                    isRefreshing: !!window.isRefreshingAllFeeds,
-                    refreshingFeedId: window.isRefreshingFeedId || null
-                };
-
-                tauriInvoke('update_satellite_state', {
-                    stateJson: JSON.stringify(snapshot),
-                    totalUnread: totalUnread,
-                    nextFetchTimestamp: window.nextFetchTimestamp || 0,
-                    isFetching: !!(window.isFetchingFeeds || window.isRefreshingAllFeeds),
-                    statusReason: window.fetchStatusReason || 'active',
-                    sleepingUntil: window.fetchSleepingUntil || null
-                }).catch(() => {});
-            } catch (err) {
-                console.warn('[PureTidings Desktop] Satellite sync error:', err);
-            }
-        }
+        // syncSatelliteStateToRust and scheduleSatelliteStateSync are defined once at module scope above
         window.syncSatelliteStateToRust = syncSatelliteStateToRust;
-
-        let satelliteDebounceTimer = null;
-        function scheduleSatelliteStateSync() {
-            if (satelliteDebounceTimer) clearTimeout(satelliteDebounceTimer);
-            satelliteDebounceTimer = setTimeout(syncSatelliteStateToRust, 350);
-        }
         window.scheduleSatelliteStateSync = scheduleSatelliteStateSync;
 
         // Perform initial state sync to Rust (desktop only)

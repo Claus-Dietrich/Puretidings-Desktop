@@ -4,6 +4,8 @@
  */
 const SatelliteBridge = (function () {
     const DESKTOP_BASE_URL = 'http://127.0.0.1:41789';
+    const BASE_HEADERS = { 'X-PureTidings-Satellite': '1' };
+    const JSON_HEADERS = { 'Content-Type': 'application/json', 'X-PureTidings-Satellite': '1' };
 
     /**
      * Checks if PureTidings Desktop is running and responds.
@@ -16,6 +18,7 @@ const SatelliteBridge = (function () {
         try {
             const res = await fetch(`${DESKTOP_BASE_URL}/api/status`, {
                 method: 'GET',
+                headers: BASE_HEADERS,
                 signal: controller.signal,
                 cache: 'no-store'
             });
@@ -46,26 +49,16 @@ const SatelliteBridge = (function () {
         try {
             const res = await fetch(`${DESKTOP_BASE_URL}/api/data`, {
                 method: 'GET',
+                headers: BASE_HEADERS,
                 cache: 'no-store'
             });
             if (res.ok) {
                 const data = await res.json();
-                // Cache snapshot and API key in chrome.storage.local for fast startup
-                chrome.storage.local.set({ 
+                // Cache snapshot and AI availability flag locally (API keys are never sent over HTTP)
+                chrome.storage.local.set({
                     satellite_snapshot: data,
-                    ...(data.geminiApiKey ? { geminiApiKey: data.geminiApiKey } : {})
+                    hasGeminiApiKey: !!(data.hasGeminiApiKey || data.geminiApiKey)
                 }).catch(() => {});
-
-                // Only write to chrome.storage.sync if the key genuinely changed to avoid exceeding MAX_WRITE_OPERATIONS_PER_MINUTE quota
-                if (data.geminiApiKey) {
-                    try {
-                        chrome.storage.sync.get('geminiApiKey', (syncRes) => {
-                            if (!chrome.runtime.lastError && syncRes?.geminiApiKey !== data.geminiApiKey) {
-                                chrome.storage.sync.set({ geminiApiKey: data.geminiApiKey }).catch(() => {});
-                            }
-                        });
-                    } catch (_) {}
-                }
                 return data;
             }
         } catch (e) {
@@ -86,7 +79,7 @@ const SatelliteBridge = (function () {
         try {
             const res = await fetch(`${DESKTOP_BASE_URL}/api/mark-read`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: JSON_HEADERS,
                 body: JSON.stringify({ link, isRead, feedId })
             });
             return res.ok;
@@ -105,7 +98,7 @@ const SatelliteBridge = (function () {
         try {
             const res = await fetch(`${DESKTOP_BASE_URL}/api/mark-read`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: JSON_HEADERS,
                 body: JSON.stringify({ feedId, isRead: false })
             });
             return res.ok;
@@ -124,7 +117,7 @@ const SatelliteBridge = (function () {
         try {
             const res = await fetch(`${DESKTOP_BASE_URL}/api/mark-read`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: JSON_HEADERS,
                 body: JSON.stringify({ feedId, isRead: true })
             });
             return res.ok;
@@ -142,7 +135,7 @@ const SatelliteBridge = (function () {
         try {
             const res = await fetch(`${DESKTOP_BASE_URL}/api/mark-read`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: JSON_HEADERS,
                 body: JSON.stringify({ all: true, isRead: true })
             });
             return res.ok;
@@ -160,7 +153,7 @@ const SatelliteBridge = (function () {
         try {
             const res = await fetch(`${DESKTOP_BASE_URL}/api/mark-read`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: JSON_HEADERS,
                 body: JSON.stringify({ all: true, isRead: false })
             });
             return res.ok;
@@ -182,7 +175,7 @@ const SatelliteBridge = (function () {
         try {
             const res = await fetch(`${DESKTOP_BASE_URL}/api/add-feed`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: JSON_HEADERS,
                 body: JSON.stringify({ url, title, folderId })
             });
             return res.ok;
@@ -204,7 +197,7 @@ const SatelliteBridge = (function () {
         try {
             const res = await fetch(`${DESKTOP_BASE_URL}/api/open-article`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: JSON_HEADERS,
                 body: JSON.stringify({ link, title, feedId })
             });
             return res.ok;
@@ -224,7 +217,7 @@ const SatelliteBridge = (function () {
         try {
             const res = await fetch(`${DESKTOP_BASE_URL}/api/summarize-url`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: JSON_HEADERS,
                 body: JSON.stringify({ url })
             });
             return res.ok;
@@ -243,7 +236,7 @@ const SatelliteBridge = (function () {
         try {
             const res = await fetch(`${DESKTOP_BASE_URL}/api/open-feed`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: JSON_HEADERS,
                 body: JSON.stringify({ feedId })
             });
             return res.ok;
@@ -264,7 +257,7 @@ const SatelliteBridge = (function () {
             const payload = feedId ? { feedId } : {};
             const res = await fetch(`${DESKTOP_BASE_URL}/api/refresh`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: JSON_HEADERS,
                 body: JSON.stringify(payload)
             });
             return res.ok;
@@ -283,7 +276,7 @@ const SatelliteBridge = (function () {
         try {
             const res = await fetch(`${DESKTOP_BASE_URL}/api/open-view`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: JSON_HEADERS,
                 body: JSON.stringify({ view })
             });
             return res.ok;
@@ -301,7 +294,7 @@ const SatelliteBridge = (function () {
         try {
             const res = await fetch(`${DESKTOP_BASE_URL}/api/open-settings`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: JSON_HEADERS,
                 body: JSON.stringify({})
             });
             return res.ok;
@@ -322,7 +315,7 @@ const SatelliteBridge = (function () {
         try {
             const res = await fetch(`${DESKTOP_BASE_URL}/api/toggle-favorite`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: JSON_HEADERS,
                 body: JSON.stringify({ link, isFavorited: !!isFavorited })
             });
             return res.ok;
@@ -343,7 +336,7 @@ const SatelliteBridge = (function () {
         try {
             const res = await fetch(`${DESKTOP_BASE_URL}/api/toggle-summary`, {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: JSON_HEADERS,
                 body: JSON.stringify({ link, isSummary: !!isSummary })
             });
             return res.ok;
