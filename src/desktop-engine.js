@@ -3836,6 +3836,7 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
     window.generateBackupJsonData = generateBackupJsonData;
 
     async function saveBackupFile(filename, content, mimeType, backupFolderPath) {
+        const isAndroid = document.documentElement.classList.contains('is-android') || /Android/i.test(navigator.userAgent);
         let cleanFolder = sanitizeFolderPath(backupFolderPath);
         if (!cleanFolder) {
             try {
@@ -3853,6 +3854,22 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
             }
         }
 
+        // On Android, ignore desktop Windows drive paths (e.g. C:\... / D:\...) and save via Android Download IPC
+        if (isAndroid) {
+            if (/^[a-zA-Z]:[\\/]/.test(cleanFolder)) {
+                cleanFolder = '';
+            }
+            if (!cleanFolder && typeof tauriInvoke === 'function') {
+                try {
+                    const savedPath = await tauriInvoke('save_download_file', { filename, contents: content });
+                    return { directWrite: true, path: savedPath };
+                } catch (err) {
+                    console.warn(`[PureTidings Android] save_download_file failed for "${filename}":`, err);
+                    return { directWrite: false, path: null, error: err.message || err };
+                }
+            }
+        }
+
         if (cleanFolder) {
             const targetPath = joinPath(cleanFolder, filename);
             try {
@@ -3861,16 +3878,17 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
             } catch (err) {
                 console.warn(`[PureTidings Desktop] Direct write to "${targetPath}" failed:`, err);
                 downloadTextFile(filename, content, mimeType);
-                return { directWrite: false, path: null, error: err.message || err };
+                return { directWrite: false, fallbackDownload: true, path: null, error: err.message || err };
             }
         } else {
             downloadTextFile(filename, content, mimeType);
-            return { directWrite: false, path: null };
+            return { directWrite: false, fallbackDownload: true, path: null };
         }
     }
     window.saveBackupFile = saveBackupFile;
 
     let isAutoBackingUp = false;
+    let lastAutoBackupAttemptDate = '';
     async function executeDailyAutoBackup() {
         if (isAutoBackingUp) return;
         isAutoBackingUp = true;
@@ -3882,12 +3900,18 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
             const now = new Date();
             const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
             const { lastAutoBackupDate = '' } = await chrome.storage.local.get('lastAutoBackupDate');
-            if (lastAutoBackupDate === todayStr) {
-                console.log(`[PureTidings Desktop] Backup for today (${todayStr}) has already been completed. Skipping duplicate execution.`);
+            if (lastAutoBackupDate === todayStr || lastAutoBackupAttemptDate === todayStr) {
+                console.log(`[PureTidings Desktop] Backup for today (${todayStr}) has already been completed or attempted. Skipping duplicate execution.`);
                 return;
             }
+            // Mark attempted immediately so failures can NEVER trigger a tight retry loop
+            lastAutoBackupAttemptDate = todayStr;
 
-            const cleanFolder = sanitizeFolderPath(backupFolderPath);
+            const isAndroid = document.documentElement.classList.contains('is-android') || /Android/i.test(navigator.userAgent);
+            let cleanFolder = sanitizeFolderPath(backupFolderPath);
+            if (isAndroid && /^[a-zA-Z]:[\\/]/.test(cleanFolder)) {
+                cleanFolder = '';
+            }
             console.log("[PureTidings Desktop] Running scheduled daily backup...");
             const timestamp = getBackupTimestamp();
 
@@ -3901,19 +3925,24 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
             const jsonFilename = `puretidings-backup-${timestamp}.json`;
             const jsonRes = await saveBackupFile(jsonFilename, json, 'application/json', cleanFolder);
 
-            const backupSucceeded = (!cleanFolder) || (opmlRes.directWrite && jsonRes.directWrite);
-            if (backupSucceeded) {
-                await chrome.storage.local.set({ lastAutoBackupDate: todayStr });
+            // Persist today's backup date so scheduleNextAutoBackup advances cleanly to tomorrow
+            await chrome.storage.local.set({ lastAutoBackupDate: todayStr });
+
+            if (!opmlRes.directWrite && !jsonRes.directWrite && !opmlRes.fallbackDownload && !jsonRes.fallbackDownload) {
+                const errText = opmlRes.error || jsonRes.error || 'Could not write backup files.';
+                showInAppToast("Auto-Backup Failed", `${errText}`, false, 4000);
+                console.warn("[PureTidings Desktop] Scheduled backup failed:", errText);
+                return;
             }
 
             const destMsg = (opmlRes.directWrite && opmlRes.path)
-                ? `Saved directly to: ${cleanFolder}`
+                ? `Saved to: ${opmlRes.path}`
                 : "Saved to default Downloads";
 
             const title = "PureTidings - Daily Backup Created";
             const msg = `Automated daily backup completed (${opmlCount} feeds, ${jsonCount} items). ${destMsg}`;
             showDesktopNotification(title, msg);
-            showInAppToast("Daily Backup Complete", msg);
+            showInAppToast("Daily Backup Complete", msg, false, 4500);
             console.log("[PureTidings Desktop] Scheduled backup complete:", msg);
         } catch (err) {
             console.error("[PureTidings Desktop] Error executing scheduled daily backup:", err);
@@ -3948,11 +3977,12 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
         target.setHours(hours, minutes, 0, 0);
 
         const { lastAutoBackupDate = '' } = await chrome.storage.local.get('lastAutoBackupDate');
+        const alreadyDoneToday = (lastAutoBackupDate === todayStr) || (lastAutoBackupAttemptDate === todayStr);
 
         // Check if scheduled time for today has already passed
         if (target.getTime() <= now.getTime()) {
-            if (lastAutoBackupDate === todayStr) {
-                // Already backed up today (auto or manual) -> schedule for tomorrow at the same time
+            if (alreadyDoneToday) {
+                // Already backed up or attempted today -> schedule for tomorrow at the same time
                 target.setDate(target.getDate() + 1);
             } else {
                 // Backup time has passed today AND no backup was created yet today -> trigger catch-up backup!
@@ -3963,7 +3993,7 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
                 }, 5000);
                 return;
             }
-        } else if (lastAutoBackupDate === todayStr) {
+        } else if (alreadyDoneToday) {
             // Target time is later today, but a backup was already created earlier today (e.g. manual backup) -> advance to tomorrow
             target.setDate(target.getDate() + 1);
         }
@@ -8860,7 +8890,15 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
                     data.local.feedTreeLastEditedLocally = now;
                     await chrome.storage.local.set(data.local);
                 }
-                if (data.sync) await chrome.storage.sync.set(data.sync);
+                if (data.sync) {
+                    const syncPayload = { ...data.sync };
+                    const isAndroidRestore = document.documentElement.classList.contains('is-android') || /Android/i.test(navigator.userAgent);
+                    if (isAndroidRestore && typeof syncPayload.backupFolderPath === 'string' && /^[a-zA-Z]:[\\/]/.test(syncPayload.backupFolderPath.trim())) {
+                        // Strip incompatible Windows drive path when restoring a desktop backup onto Android
+                        syncPayload.backupFolderPath = '';
+                    }
+                    await chrome.storage.sync.set(syncPayload);
+                }
 
                 // Chrome Extension backup format compatibility
                 if (data.feedTree && !data.local) {
