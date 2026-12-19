@@ -8517,9 +8517,9 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
             });
         }
 
-        // --- Dynamic File Picker Helpers (Uses native Windows/Linux/macOS file dialog with fallback to HTML file input) ---
+        // --- Dynamic File Picker Helpers (Uses native Windows/Linux file dialog with fallback to HTML file input) ---
         async function openOpmlFilePicker() {
-            const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+            const isMobile = /Android/i.test(navigator.userAgent);
             if (!isMobile) {
                 try {
                     const { backupFolderPath = '' } = await chrome.storage.sync.get('backupFolderPath');
@@ -8574,7 +8574,7 @@ Use clean Markdown with standard bullet points (* or -). Avoid unnecessary fille
         }
 
         async function openJsonFilePicker() {
-            const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+            const isMobile = /Android/i.test(navigator.userAgent);
             if (!isMobile) {
                 try {
                     const { backupFolderPath = '' } = await chrome.storage.sync.get('backupFolderPath');

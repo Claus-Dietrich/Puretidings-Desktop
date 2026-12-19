@@ -98,11 +98,9 @@ fn get_platform() -> &'static str {
     { "windows" }
     #[cfg(target_os = "linux")]
     { "linux" }
-    #[cfg(target_os = "macos")]
-    { "macos" }
     #[cfg(target_os = "android")]
     { "android" }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
     { "unknown" }
 }
 
@@ -135,17 +133,11 @@ fn open_browser(app: tauri::AppHandle, url: String) -> Result<(), String> {
                 .arg(&url)
                 .spawn();
         }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = std::process::Command::new("open")
-                .arg(&url)
-                .spawn();
-        }
         #[cfg(target_os = "android")]
         {
             return Err(format!("Failed to open URL on Android: {}", err));
         }
-        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")))]
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
         {
             return Err(err.to_string());
         }
@@ -268,30 +260,7 @@ fn pick_folder(default_path: Option<String>) -> Result<Option<String>, String> {
         }
         Ok(None)
     }
-    #[cfg(target_os = "macos")]
-    {
-        let default_clause = if let Some(ref def) = default_path {
-            let clean = def.trim().replace('"', "\\\"");
-            format!("default location POSIX file \"{}\"", clean)
-        } else {
-            String::new()
-        };
-        let script = format!(
-            "try\nset f to choose folder with prompt \"PureTidings - Select Backup Folder\" {}\nPOSIX path of f\non error\n\"\"\nend try",
-            default_clause
-        );
-        let output = std::process::Command::new("osascript")
-            .args(["-e", &script])
-            .output()
-            .map_err(|e| format!("Failed to run macOS folder picker: {}", e))?;
-        let res = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if res.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(res))
-        }
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = default_path;
         Ok(None)
@@ -358,31 +327,7 @@ fn pick_file(default_path: Option<String>, filter_name: Option<String>, filter_e
         }
         Ok(None)
     }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = (&filter_name, &filter_ext);
-        let default_clause = if let Some(ref def) = default_path {
-            let clean = def.trim().replace('"', "\\\"");
-            format!("default location POSIX file \"{}\"", clean)
-        } else {
-            String::new()
-        };
-        let script = format!(
-            "try\nset f to choose file with prompt \"PureTidings - Select Backup File\" {}\nPOSIX path of f\non error\n\"\"\nend try",
-            default_clause
-        );
-        let output = std::process::Command::new("osascript")
-            .args(["-e", &script])
-            .output()
-            .map_err(|e| format!("Failed to run macOS file picker: {}", e))?;
-        let res = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if res.is_empty() {
-            Ok(None)
-        } else {
-            Ok(Some(res))
-        }
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = (default_path, filter_name, filter_ext);
         Ok(None)
@@ -566,19 +511,7 @@ fn show_native_notification(app: tauri::AppHandle, title: String, message: Strin
             .args(["--icon", icon_png_path.to_string_lossy().as_ref(), &title, &message])
             .spawn();
     }
-    #[cfg(target_os = "macos")]
-    {
-        let clean_title = title.replace('\\', "\\\\").replace('"', "\\\"");
-        let clean_msg = message.replace('\\', "\\\\").replace('"', "\\\"");
-        let script = format!(
-            "display notification \"{}\" with title \"{}\"",
-            clean_msg, clean_title
-        );
-        let _ = std::process::Command::new("osascript")
-            .args(["-e", &script])
-            .spawn();
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = (&title, &message);
     }
@@ -604,13 +537,7 @@ fn get_autostart() -> Result<bool, String> {
         let desktop_file = std::path::PathBuf::from(home).join(".config/autostart/com.puretidings.desktop.desktop");
         Ok(desktop_file.exists())
     }
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::var("HOME").unwrap_or_default();
-        let plist_file = std::path::PathBuf::from(home).join("Library/LaunchAgents/com.puretidings.desktop.plist");
-        Ok(plist_file.exists())
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         Ok(false)
     }
@@ -672,38 +599,7 @@ fn set_autostart(enable: bool) -> Result<bool, String> {
         }
         return Ok(enable);
     }
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::var("HOME").map_err(|e| e.to_string())?;
-        let launch_agents = std::path::PathBuf::from(home).join("Library/LaunchAgents");
-        let plist_file = launch_agents.join("com.puretidings.desktop.plist");
-        if enable {
-            let exe_path = std::env::current_exe().map_err(|e| e.to_string())?;
-            let _ = std::fs::create_dir_all(&launch_agents);
-            let content = format!(
-                r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>com.puretidings.desktop</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>{}</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-</dict>
-</plist>"#,
-                exe_path.to_string_lossy()
-            );
-            std::fs::write(&plist_file, content).map_err(|e| e.to_string())?;
-        } else if plist_file.exists() {
-            let _ = std::fs::remove_file(plist_file);
-        }
-        return Ok(enable);
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = enable;
         Ok(false)

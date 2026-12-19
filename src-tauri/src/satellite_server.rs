@@ -272,18 +272,12 @@ mod desktop_impl {
             return Err("Manifest-Datei konnte in den Installationsdateien nicht gefunden werden.".to_string());
         }
 
-        // Open target folder in OS file manager (Explorer on Windows, Finder on macOS, xdg-open on Linux)
+        // Open target folder in OS file manager (Explorer on Windows, xdg-open on Linux)
         #[cfg(target_os = "windows")]
         {
             let _ = std::process::Command::new("explorer")
                 .arg(&target_dir)
                 .creation_flags(CREATE_NO_WINDOW)
-                .spawn();
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = std::process::Command::new("open")
-                .arg(&target_dir)
                 .spawn();
         }
         #[cfg(target_os = "linux")]
@@ -337,12 +331,6 @@ mod desktop_impl {
                     }
                 }
             }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let _ = std::process::Command::new("open")
-                .args(["-a", "Google Chrome", "chrome://extensions"])
-                .spawn();
         }
         #[cfg(target_os = "linux")]
         {

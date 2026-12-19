@@ -12,14 +12,14 @@
 - **Touch-Enabled Resizable & Draggable Modals:** Free-floating Reader and Settings dialogs with completely unrestricted desktop resizing, right-edge width drag handle, corner grip (`◢`), 1-tap Fit/Maximize button (`⛶`), and mobile landscape auto-clamping.
 - **Touch-Friendly Feed & Folder Hierarchy Management:** Dedicated 1-tap Up (▲) and Down (▼) buttons for effortless feed and folder reordering on touchscreens, Android, and desktop, plus parent folder selection with automatic cycle detection for instant folder nesting and re-parenting.
 - **Streamlined Mobile Settings Layout:** Removed redundant in-dialog refresh buttons and tightened margins, maximizing horizontal space for feed titles and URLs on mobile screens.
-- **Native Mobile & Desktop Notifications:** System notifications across Windows Toast, macOS, Linux, and Android status bar (`tauri-plugin-notification` with dedicated high-importance channel, sound, and heads-up banner).
-- **System Autostart & Screen Wake Lock:** Optional automatic background launch on system boot (Windows, macOS, Linux) and Screen Wake Lock to keep displays awake on mobile devices.
+- **Native Mobile & Desktop Notifications:** System notifications across Windows Toast, Linux, and Android status bar (`tauri-plugin-notification` with dedicated high-importance channel, sound, and heads-up banner).
+- **System Autostart & Screen Wake Lock:** Optional automatic background launch on system boot (Windows, Linux) and Screen Wake Lock to keep displays awake on mobile devices.
 - **Fluid Responsive Reader Typography:** Dynamic font scaling (`clamp(1.15rem, 4.2vw, 1.45rem)`) and mobile portrait header stacking prevent oversized titles on small screens.
 - **External Browser Integration:** Seamless link opening in your system default browser on desktop and Android (`tauri-plugin-opener`).
 - **Nextcloud & WebDAV Cross-Device Sync:** Seamless, privacy-preserving cross-device synchronization between desktop and mobile via any Nextcloud, ownCloud, MagentaCloud, or WebDAV server with Set-Union article status merging and zero third-party cloud lock-in.
 - **Desktop Browser Satellite Extension (Companion):** Dedicated Chromium extension (`puretidings-extension/`) connecting via high-speed local HTTP loopback (`127.0.0.1:41789`) for 1-click web feed subscriptions and live bidirectional synchronization of read status, favorites, and AI summary cart.
 - **Automated Local Backups & OPML:** Full OPML 2.0 import/export, direct clipboard/text restoration, and automated daily JSON backups to a dedicated local directory.
-- **Multi-Platform Native Packages:** Automated CI/CD release builds for Windows (`.exe`, `.msi`), macOS (`.dmg` universal binary for Apple Silicon & Intel), Linux (`.AppImage`, `.deb`, `.rpm`), and Android (`.apk`).
+- **Multi-Platform Native Packages:** Automated CI/CD release builds for Windows (`.exe`, `.msi`), Linux (`.AppImage`, `.deb`, `.rpm`), and Android (`.apk`).
 
 ---
 
@@ -120,16 +120,15 @@ The compiled binary and Debian installer will be located in `src-tauri/target/re
 
 ---
 
-## 🛠️ Automated Cloud Releases (Windows, macOS, Linux & Android)
+## 🛠️ Automated Cloud Releases (Windows, Linux & Android)
 
 The repository includes GitHub Actions release workflows in `.github/workflows/`.
 
 Whenever a tag is pushed (e.g. `v1.0.42`) or triggered manually from GitHub's **Actions** tab:
 1. **Windows Runner:** Automatically compiles the NSIS Setup `.exe` and `.msi`.
-2. **macOS Runner:** Automatically compiles universal Apple Silicon & Intel DMG (`.dmg`) and App bundle.
-3. **Linux Runner:** Automatically compiles portable `.AppImage`, `.deb`, and `.rpm` packages.
-4. **Android Runner:** Automatically compiles and signs the standalone 64-bit ARM APK (`PureTidings_aarch64.apk`).
-5. **GitHub Release:** Publishes a release with all 8 download assets ready for users.
+2. **Linux Runner:** Automatically compiles portable `.AppImage`, `.deb`, and `.rpm` packages.
+3. **Android Runner:** Automatically compiles and signs the standalone 64-bit ARM APK (`PureTidings_aarch64.apk`).
+4. **GitHub Release:** Publishes a release with Windows, Linux, and Android download assets ready for users.
 
 ---
 
