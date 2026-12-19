@@ -6,7 +6,7 @@
 - **100% Local & Free:** Zero monthly server costs. All feeds, article links, and preferences stay on your machine.
 - **Universal IMAP Email & Newsletters:** Connect directly to any IMAP inbox via native Rust TLS (`imap`, `mail-parser`) to read newsletters alongside RSS feeds with bidirectional read sync.
 - **High-Fidelity Sandboxed Email Viewer:** Isolated iframe rendering with anti-hotlink CDN bypass (`no-referrer`), Light/Dark mode toggle, and pristine multi-format export (MD, HTML, TXT).
-- **No CORS & No IP Bans:** Feed and article requests run natively via Rust (`reqwest` with `rustls`) using your residential internet connection.
+- **No CORS & Hardened Local-First Security:** Feed and article requests run natively via Rust (`reqwest`) with strict HTTP/HTTPS validation, response size caps, DOM allowlist HTML sanitization, and hardened file IPC.
 - **Native Multi-Language (i18n):** Instant runtime switching between English, German, Spanish, and French.
 - **BYOK Gemini AI Summaries with Direct Storage:** Free AI-powered summaries of articles and YouTube videos (TL;DW) using your own Google Gemini API key, saved directly to disk (`/storage/emulated/0/Download/` on Android, Downloads folder on Desktop) via native Rust IPC (`save_download_file`) with multi-format export (MD, HTML, TXT) and Share sheet fallback.
 - **Touch-Enabled Resizable & Draggable Modals:** Free-floating Reader and Settings dialogs with completely unrestricted desktop resizing, right-edge width drag handle, corner grip (`◢`), 1-tap Fit/Maximize button (`⛶`), and mobile landscape auto-clamping.
@@ -67,7 +67,7 @@ PureTidings Desktop & Mobile features native, zero-middleman cloud synchronizati
 Located in [`satellite-extension/`](./satellite-extension/), the **PureTidings Satellite** is a dedicated Manifest V3 companion extension for desktop Chromium browsers (Google Chrome, Brave, Microsoft Edge, Vivaldi).
 
 ### 🌟 How It Works
-- **Zero-Cloud Local Loopback Bridge (`127.0.0.1:41789`):** PureTidings Desktop launches a lightweight local HTTP server. The extension detects the running application instantly and pairs via localhost without requiring cloud accounts or internet routing.
+- **Zero-Cloud Hardened Local Loopback Bridge (`127.0.0.1:41789`):** PureTidings Desktop launches a lightweight local HTTP server with strict `Host`, trusted extension `Origin`, and `X-PureTidings-Satellite` enforcement, 1 MB JSON body limits, Manifest V3 CSP compliance, and zero API-key exposure over HTTP.
 - **Instant Toolbar Overview:** Click the extension icon in your browser toolbar to view total unread counters and read latest headlines directly within a compact pop-up.
 - **1-Click Web Feed Subscriptions:** When browsing any website or YouTube channel, click the Satellite extension to discover RSS/Atom feeds and add them directly to your desktop feed tree with a single click.
 - **Live Bidirectional State Synchronization:** Marking articles as read, toggling starred favorites (⭐), or queuing articles into the AI Summary Cart reflects immediately in PureTidings Desktop.
@@ -91,6 +91,12 @@ PureTidings runs smoothly and natively on Chromebooks:
    ```
    *(`apt` automatically installs recommended packages `fonts-noto-color-emoji` and `zenity` for icons and file pickers.)*
 3. **Launch:** PureTidings will appear directly in your ChromeOS App Launcher with full window resizing, offline storage, and keyboard shortcuts.
+
+### Installing the Browser Satellite Extension on Chromebook (ChromeOS Chrome)
+1. In Chromebook Chrome, download `https://github.com/Claus-Dietrich/Puretidings-Desktop/archive/refs/heads/main.zip` into **My Files > Downloads**.
+2. Open the ZIP in the ChromeOS Files app and copy the `satellite-extension` folder into **My Files > Downloads** (ChromeOS Chrome cannot load unpacked extensions directly from FUSE-mounted *Linux files*).
+3. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select `Downloads/satellite-extension`.
+4. If the extension shows *Offline* while PureTidings is running, enable TCP port forwarding for port `41789` under ChromeOS **Settings > Developers > Linux development environment > Port forwarding**.
 
 ### Method 2: Android App (.apk) via ARCVM (Recommended for ARM-based Chromebooks)
 1. On ARM-based Chromebooks (MediaTek, Qualcomm Snapdragon, Rockchip), download `PureTidings_aarch64.apk` from [GitHub Releases](https://github.com/Claus-Dietrich/Puretidings-Desktop/releases/latest).
@@ -127,7 +133,7 @@ The repository includes GitHub Actions release workflows in `.github/workflows/`
 Whenever a tag is pushed (e.g. `v1.0.42`) or triggered manually from GitHub's **Actions** tab:
 1. **Windows Runner:** Automatically compiles the NSIS Setup `.exe` and `.msi`.
 2. **Linux Runner:** Automatically compiles portable `.AppImage`, `.deb`, and `.rpm` packages.
-3. **Android Runner:** Automatically compiles and signs the standalone 64-bit ARM APK (`PureTidings_aarch64.apk`).
+3. **Android Runner:** Automatically compiles and signs the standalone 64-bit ARM APK (`PureTidings_aarch64.apk`) using persistent release keystore GitHub Secrets (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `ANDROID_KEY_ALIAS`) for seamless in-place updates.
 4. **GitHub Release:** Publishes a release with Windows, Linux, and Android download assets ready for users.
 
 ---
