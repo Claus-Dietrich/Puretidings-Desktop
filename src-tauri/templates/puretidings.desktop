@@ -1,5 +1,5 @@
 [Desktop Entry]
-Categories={{categories}}
+Categories=Network;News;Feed;
 {{#if comment}}
 Comment={{comment}}
 {{/if}}
@@ -9,4 +9,4 @@ Name={{name}}
 Terminal=false
 Type=Application
 MimeType=x-scheme-handler/puretidings;
-StartupWMClass=puretidings
+StartupWMClass=puretidings-desktop

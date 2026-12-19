@@ -91,6 +91,7 @@ PureTidings runs smoothly and natively on Chromebooks:
    ```
    *(`apt` automatically installs recommended packages `fonts-noto-color-emoji` and `zenity` for icons and file pickers.)*
 3. **Launch:** PureTidings will appear directly in your ChromeOS App Launcher with full window resizing, offline storage, and keyboard shortcuts.
+   > **ChromeOS Baguette Note:** On Chromebooks running containerless Crostini (*Baguette*), a known ChromeOS bug may prevent Linux app icons from waking the Linux VM right after a full reboot. Open the ChromeOS **Terminal** once after a reboot (you can close it as soon as it is ready); afterwards, the PureTidings Launcher icon works normally for the entire session.
 
 ### Installing the Browser Satellite Extension on Chromebook (ChromeOS Chrome)
 1. In Chromebook Chrome, download `https://github.com/Claus-Dietrich/Puretidings-Desktop/archive/refs/heads/main.zip` into **My Files > Downloads**.
