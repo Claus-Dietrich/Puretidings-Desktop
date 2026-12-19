@@ -468,11 +468,24 @@ async function populateFeedSelector() {
           const count = unreadCounts[node.id] || 0;
           const faviconUrl = getFaviconUrl(node.url); 
 
-          li.innerHTML = `
-            <img src="${escapeHTML(faviconUrl)}" class="feed-favicon" alt="" onerror="this.src='128.png'">
-            <span class="feed-option-name">${escapeHTML(decodeHTML(node.name))}</span>
-            ${count > 0 ? `<span class="option-count">(${count})</span>` : ''}
-          `;
+          const img = document.createElement('img');
+          img.src = faviconUrl;
+          img.className = 'feed-favicon';
+          img.alt = '';
+          img.addEventListener('error', () => { img.src = '128.png'; }, { once: true });
+
+          const nameSpan = document.createElement('span');
+          nameSpan.className = 'feed-option-name';
+          nameSpan.textContent = decodeHTML(node.name);
+
+          li.appendChild(img);
+          li.appendChild(nameSpan);
+          if (count > 0) {
+            const countSpan = document.createElement('span');
+            countSpan.className = 'option-count';
+            countSpan.textContent = `(${count})`;
+            li.appendChild(countSpan);
+          }
           
           li.addEventListener('click', async (e) => {
             e.stopPropagation(); 
